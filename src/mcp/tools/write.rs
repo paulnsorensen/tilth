@@ -700,7 +700,7 @@ fn own_file_unchanged(session: &Session, path: &Path) -> bool {
 
 fn create_target_exists_error(path: &Path) -> TilthError {
     TilthError::EditRejected(format!(
-        "create_file target already exists: {} — use a tagged read with replace instead",
+        "create_file target already exists: {} — tilth_read it, then edit it with replace_text, rewrite, or replace, or remove it first with delete_file",
         crate::format::display_path(path)
     ))
 }
@@ -3249,7 +3249,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "## {}\nerror: create_file target already exists: {} — use a tagged read with replace instead",
+                "## {}\nerror: create_file target already exists: {} — tilth_read it, then edit it with replace_text, rewrite, or replace, or remove it first with delete_file",
                 rel(&p),
                 rel(&p)
             )
@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "## {}\nerror: create_file target already exists: {} — use a tagged read with replace instead",
+                "## {}\nerror: create_file target already exists: {} — tilth_read it, then edit it with replace_text, rewrite, or replace, or remove it first with delete_file",
                 rel(&link),
                 rel(&link)
             )
