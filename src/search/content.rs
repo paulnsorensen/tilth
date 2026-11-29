@@ -109,6 +109,7 @@ pub fn search_capped(
     };
 
     let files_unreadable = AtomicUsize::new(0);
+    let secret_hidden = AtomicUsize::new(0);
 
     // Files are scanned in sorted path order and the cap is applied between
     // batches, so the surviving matches never depend on thread timing.
@@ -168,6 +169,10 @@ pub fn search_capped(
         if !search_ok && !crate::lang::detection::is_binary(&bytes) {
             files_unreadable.fetch_add(1, Ordering::Relaxed);
         }
+        if super::path_is_secret_file(path) {
+            secret_hidden.fetch_add(file_matches.len(), Ordering::Relaxed);
+            return Vec::new();
+        }
         file_matches
     })?;
 
@@ -186,6 +191,7 @@ pub fn search_capped(
             usages: total,
             files_unreadable: files_unreadable.load(Ordering::Relaxed),
             facet_totals: FacetTotals::default(),
+            secret_hidden: secret_hidden.load(Ordering::Relaxed),
         },
         fallback_reason,
     ))

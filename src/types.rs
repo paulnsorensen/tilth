@@ -151,6 +151,9 @@ pub struct SearchResult {
     /// merged set before truncation; used by the renderer to print
     /// `displayed/total` headings and the per-facet hidden-count tail line.
     pub facet_totals: FacetTotals,
+    /// Matches left out because their file is on the secrets denylist. The
+    /// renderer reports only this count, never the paths or line numbers.
+    pub secret_hidden: usize,
 }
 
 /// Pre-cap counts per subfacet. Defaults to all-zero for callers that don't

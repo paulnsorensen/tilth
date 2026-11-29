@@ -321,14 +321,17 @@ opinionated defaults:
   so a repo can hard-deny a deliberate
   read of its secret files; the read returns `IgnoreDenied`.
 - **Built-in secrets denylist** (`detection::is_secret_file`):
-  defense-in-depth that applies even with no `.tilthignore`. When a
-  search matches a secret file (`.env`/`.env.*` except templates,
-  `*.pem`/`*.key`/`*.p12`, `id_rsa`/`*_rsa`/`*_ed25519`,
-  `credentials*`, `.netrc`, `.npmrc`, …) the result lists the path but
-  the formatter redacts the body — matched line, outline, and expansion
-  are all withheld (`is_secret_match` in `search/mod.rs`). The agent
-  must `tilth_read` the file deliberately to see its contents; reading
-  an explicit secret path is allowed (only `.tilthignore` blocks it).
+  defense-in-depth that applies even with no `.tilthignore`. Content
+  and usage search (`search/content.rs`, `find_usages` in
+  `search/symbol.rs`) leave matches in a secret file (`.env`/`.env.*`
+  except templates, `*.pem`/`*.key`/`*.p12`, `id_rsa`/`*_rsa`/`*_ed25519`,
+  `credentials*`, `.netrc`, `.npmrc`, …) out of the results. The result
+  carries only `SearchResult::secret_hidden`, and the formatter prints one
+  `N matches in secret-denylisted files hidden` line with no path or line
+  number (#304). A symbol definition in a secret file still lists its
+  path, but the formatter redacts the body — matched line, outline, and
+  expansion are all withheld (`is_secret_match` in `search/mod.rs`).
+  Reading an explicit secret path is allowed (only `.tilthignore` blocks it).
 - **Symlinks are followed** (`follow_links(true)`). This is the
   upstream `feat: follow symlinks in all file walkers (#46)` change
   and creates a known duplicate-match problem when a path is reachable
