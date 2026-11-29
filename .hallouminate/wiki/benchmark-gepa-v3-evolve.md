@@ -1,5 +1,7 @@
 # gepa-v3 evolve campaign state
 
+> **Superseded (2026-11-07), code retired (2026-11-29).** The [tilth-vs-builtin roadmap](roadmaps/tilth-vs-builtin/index.md) replaced evolve rounds with tool fixes, free offline checks, and the [powered comparison](powered-comparison-plan.md). The last evolve run was tools-sonnet-r1 (2026-11-06). The repository no longer has the loop. Its `benchmark/evolve/` paths point at commit `742b612d`. The diagnosis tools moved to `benchmark/replay.py`, `benchmark/attribution.py`, and `benchmark/deepdiag.py`. The panel files keep their `gepa-v*` names. This page is a dated record.
+
 The gepa-v3 evolve campaign (October 2026) brought tilth to cost-per-correct parity with the built-in-tools baseline, on a long-session panel.
 Main at `b2f4412` is within noise of baseline on the dev split, and 2-6% cheaper per correct answer on the held-out test split.
 The evolve loop is now hardened end to end, but its dev split is too noisy to rank single candidates that differ by a few percent.

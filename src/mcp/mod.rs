@@ -81,17 +81,6 @@ const SERVER_INSTRUCTIONS: &str = include_str!("../../prompts/mcp.md");
 #[cfg(test)]
 const CWD_PATHS_SPAN: &str = "DO NOT omit `cwd`: set it to the absolute checkout directory on every call. Relative paths anchor there (`..` refused); absolute paths pass through. The server cannot see your shell cwd.";
 
-/// True only in a build made while the evolve loop checks a candidate commit:
-/// its `just check` sets `TILTH_EVOLVE_CANDIDATE=1`. Tests then skip their
-/// phrase pins on prompt prose, so a candidate can reword `prompts/`.
-/// CI never sets the variable, so a winner PR fails until its pins are re-pinned.
-/// The value is read at compile time through an absolute macro path, so code
-/// that a candidate adds cannot set it at run time or shadow the macro.
-#[cfg(test)]
-pub(in crate::mcp) fn phrase_pins_exempt() -> bool {
-    ::std::option_env!("TILTH_EVOLVE_CANDIDATE") == Some("1")
-}
-
 /// The complete MCP `instructions` string served at `initialize`.
 fn build_instructions() -> String {
     SERVER_INSTRUCTIONS.trim_end().to_string()
@@ -875,9 +864,6 @@ mod tests {
 
     #[test]
     fn write_description_teaches_replace_text_before_line_ops() {
-        if super::phrase_pins_exempt() {
-            return;
-        }
         let rt = WRITE_DESC
             .find("replace_text")
             .expect("replace_text taught in tilth_write description");
@@ -889,9 +875,6 @@ mod tests {
 
     #[test]
     fn write_description_carries_line_and_escaping_rules() {
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(
             WRITE_DESC.contains("integer lines"),
             "copied integer line rule must remain in the tilth_write description"
@@ -912,9 +895,6 @@ mod tests {
 
     #[test]
     fn search_description_carries_pattern_entry_shape() {
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(
             SEARCH_DESC.contains("{pattern: \"Some($A)\", language"),
             "structural search entry shape must stay advertised in the tilth_search description"
@@ -923,9 +903,6 @@ mod tests {
 
     #[test]
     fn instructions_name_shell_for_git_history() {
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(
             SERVER_INSTRUCTIONS.contains("Git review/history"),
             "shell must stay named for Git history"
@@ -1141,9 +1118,6 @@ mod tests {
             !SERVER_INSTRUCTIONS.contains("tilth_deps"),
             "instructions must not route to the retired tilth_deps tool"
         );
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(
             SERVER_INSTRUCTIONS.contains(
                 "tilth_write(edits:[{path:\"a.rs\",tag:\"1A2B\",ops:[...]},{path:\"b.rs\""
@@ -2668,9 +2642,6 @@ mod tests {
     /// Guard the cwd-guidance span against markdown drift in the prompt file.
     #[test]
     fn cwd_guidance_spans_present() {
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(
             SERVER_INSTRUCTIONS.contains(CWD_PATHS_SPAN),
             "PATHS cwd span drifted from prompts/mcp.md"
@@ -2696,9 +2667,6 @@ mod tests {
         assert!(!s.contains("tilth_list"), "retired tool in instructions");
         assert!(!s.contains("tilth_diff"), "retired tool in instructions");
         assert!(!s.contains("tilth_grok"), "retired tool in instructions");
-        if super::phrase_pins_exempt() {
-            return;
-        }
         assert!(s.contains(CWD_PATHS_SPAN), "missing PATHS span");
         assert!(s.contains("Git review/history"));
         assert!(s.contains("directory browsing (ls/find)"));

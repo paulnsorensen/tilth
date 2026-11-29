@@ -1,5 +1,7 @@
 # ADR: benchmark GEPA overhaul
 
+> **Status: partly superseded (2026-11-29).** The GEPA evolution loop (G-5 and its picks) is retired and removed from the repository; see the [tilth-vs-builtin roadmap](../roadmaps/tilth-vs-builtin/index.md) and the [powered comparison plan](../powered-comparison-plan.md). The other decisions (FeatureBench, SWE-bench Multilingual, the Gin task, frozen baselines, the judge) stand.
+
 The benchmark GEPA overhaul grows the benchmark with FeatureBench, SWE-bench Multilingual, and the Gin render-context task. It also freezes stock baselines, adds a model judge, and adds a GEPA evolution loop over tilth commits.
 PR #312 is the all-in-one PR, and it closes unmerged. The work lands as the stacked PRs #313 to #319 (`stack/bench-gepa/0-prompt-files` to `stack/bench-gepa/6-wiki`).
 In the #312 session archive, "Landed" means implemented on the #312 branch, not merged.

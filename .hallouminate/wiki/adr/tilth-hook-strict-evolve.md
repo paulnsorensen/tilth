@@ -1,5 +1,7 @@
 # ADR: tilth hook and strict-by-default evolve
 
+> **Status: partly superseded (2026-11-29).** The evolve loop is retired and removed, so the evolve-default decisions no longer apply. `tilth hook`, its install path, and the strict default of `benchmark/run.py` stand.
+
 Status: implemented (2026-10-20) as stacked PRs #359 (hook-core), #360 (hook-install), #361 (bench-strict-hook), #362 (evolve-strict-default). Spec: `~/.local/share/cheese/paulnsorensen-tilth/specs/tilth-hook-strict-evolve.md`.
 
 ## Context

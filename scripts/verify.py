@@ -13,8 +13,8 @@ import subprocess
 import sys
 
 # One entry per job in .github/workflows/ci.yml; keep the two in step.
-# `just check` runs only `check`: benchmark evolve runs `just check` for every
-# candidate, and the benchmark suite needs its own Python dependencies.
+# `just check` runs only `check`: the benchmark suite needs its own Python
+# dependencies, so it runs as `just check-benchmark`.
 GATE_COMMANDS = {
     "check": [
         ["cargo", "fmt", "--check"],

@@ -1,9 +1,9 @@
-"""Deep diagnosis: one Codex run per parent candidate that compares its dev rollouts with the baseline's.
+"""Deep diagnosis: one Codex run per tilth build that compares its dev rollouts with the baseline's.
 
 The run reads a scratch directory of neutrally named dev-split trajectory copies and a ``summary.json``, and
-answers with a turn-by-turn comparison and a ranked JSON list of causes. The parsed list, scrubbed of forbidden
-terms and absolute paths, reaches reflection and the proposer as a ``deep_diagnosis`` record. It never scores or
-rejects a candidate. A failure only costs the record. Codex spend is not on the Anthropic ledger.
+answers with a turn-by-turn comparison and a ranked JSON list of causes. ``DeepDiagnosis.records`` returns the
+parsed list, scrubbed of forbidden terms and absolute paths, as a ``deep_diagnosis`` record. It never scores or
+rejects a build. A failure only costs the record. Codex spend is not on the Anthropic ledger.
 """
 
 import json
@@ -104,7 +104,7 @@ def scrub(causes: list[dict], forbidden: Iterable[str]) -> list[dict]:
 
 
 class DeepDiagnosis:
-    """``records(cid, tilth_rows, baseline_rows)``: the memoized ``deep_diagnosis`` record for one parent."""
+    """``records(cid, tilth_rows, baseline_rows)``: the memoized ``deep_diagnosis`` record for one tilth build."""
 
     def __init__(self, scratch_root: Path, *, dev_tasks: Collection[str], forbidden: Iterable[str],
                  log: Callable[[str], None], model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,

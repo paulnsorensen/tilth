@@ -1,5 +1,7 @@
 # Evolve benchmark log
 
+> **Retired (2026-11-29).** The repository no longer has the GEPA evolve loop, so no run adds an entry. The PR that removes the loop also removes `benchmark/log/` and its tooling, in a separate commit. The owner can keep that commit out to keep the log as read-only history. This page is a dated record of the November 2026 decisions.
+
 The evolve benchmark log is `benchmark/log/evolve.jsonl`: one JSON entry per evolve run past preflight and the baseline purchase, with a light and a dark SVG chart next to it (`evolve.svg`, `evolve-dark.svg`). The top `README.md` embeds both charts. The owner made three decisions about it in November 2026 (PR #471). The full contract is in `benchmark/evolve/README.md` § Benchmark log.
 
 ## Decision 1: evolve runs Sonnet only

@@ -90,7 +90,7 @@ Ordered by evidence. Prompt steering cannot remove causes 1–5, 7 or 8, so the 
 
 ## How to test
 
-- **Offline first.** `benchmark/evolve/replay.py` re-sends a recorded cell's tilth calls to a candidate binary with no model calls. It reports result chars by tool and new errors.
+- **Offline first.** `benchmark/replay.py` (then `benchmark/evolve/replay.py`) re-sends a recorded cell's tilth calls to a candidate binary with no model calls. It reports result chars by tool and new errors.
   It measures output size and gate rejections for the same calls. It cannot show how the agent would react.
   Two gaps: `_cells` selects only `tilth_forced` rows, and a chain row's `trajectory_path` names only the `.turn1` trajectory. It also replays into one persistent server, so it hides cause 3.
 - **Minimal repro tasks.** Use `rg_trait_implementors` for cause 1 and the edit sub-task of `chain:rg-edit-6` for causes 3–5.

@@ -1,4 +1,4 @@
-"""Evolve cost attribution and the tool-to-source map, over small synthetic trajectories."""
+"""Cost attribution over small synthetic trajectories."""
 
 import json
 import os
@@ -9,10 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from evolve import attribution, source_map
-from evolve.attribution import summarize
+import attribution
+from attribution import summarize
 
-REPO = Path(__file__).resolve().parents[2]
 TASK = "t1"
 TAG_ERROR = "## z.py\nerror: replace_text/rewrite needs a tag"
 
@@ -176,7 +175,7 @@ def test_dominant_is_ranked_by_candidate_minus_baseline_excess(summary) -> None:
     assert [d["excess_chars_per_cell"] for d in dominant] == [500, 280, 240, 240, 170]
     assert [d["component_hint"] for d in dominant][:2] == ["prompts/mcp.md", "src_patch"]
     assert all(d["evidence"] for d in dominant)
-    assert {d["cause"] for d in dominant} <= set(source_map.SOURCE_MAP)
+    assert {d["cause"] for d in dominant} <= set(attribution.HINTS)
 
 
 def test_no_excess_means_no_dominant_cause(tmp_path) -> None:
@@ -234,34 +233,6 @@ def test_cells_are_balanced_across_tasks_not_pooled(tmp_path) -> None:
     base = [write_cell(tmp_path, "ba", baseline_calls(), task="a"), write_cell(tmp_path, "bb", baseline_calls(), task="b")]
     result = summarize(cand, base, ["a", "b"])
     assert by(result["per_tool"], tool="tilth_search", arm="candidate")["result_chars_per_cell"] == 200
-
-
-# --- source map ---
-
-
-def test_every_mapped_symbol_exists_in_its_file() -> None:
-    for cause, entries in source_map.SOURCE_MAP.items():
-        assert entries, cause
-        for entry in entries:
-            path = REPO / entry["path"]
-            assert path.is_file(), entry
-            assert f"fn {entry['symbol']}" in path.read_text(), entry
-            assert entry["role"]
-
-
-def test_source_map_covers_the_required_outputs() -> None:
-    mapped = {(e["path"], e["symbol"]) for entries in source_map.SOURCE_MAP.values() for e in entries}
-    assert {("src/mcp/tools/write.rs", "commit_section"), ("src/mcp/tools/write.rs", "resolve_edit"),
-            ("src/read/mod.rs", "read_file"), ("src/edit/snapshots.rs", "record"),
-            ("src/mcp/tools/definitions.rs", "tool_definitions")} <= mapped
-    assert {c for c in attribution.HINTS} <= set(source_map.SOURCE_MAP)
-
-
-def test_entries_for_dedups_and_ignores_unknown_causes() -> None:
-    entries = source_map.entries_for(["write_errors", "tilth_write_receipt", "nope", "write_errors"])
-    keys = [(e["path"], e["symbol"]) for e in entries]
-    assert len(keys) == len(set(keys)) and ("src/mcp/tools/write.rs", "resolve_edit") in keys
-    assert source_map.entries_for(["nope"]) == []
 
 
 @pytest.mark.skipif(not os.environ.get("TILTH_ATTRIBUTION_ROWS"), reason="TILTH_ATTRIBUTION_ROWS not set")

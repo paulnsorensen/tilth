@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 import run
-from evolve import cli as evolve_cli
 
 _resolve = run.resolve_claude_binary
 _require = run.require_pinned_cli
@@ -126,15 +125,3 @@ def test_run_cli_refuses_a_drifted_cli(pin: Path, monkeypatch: pytest.MonkeyPatc
         run.main()
     assert exit_info.value.code == 2
     assert "2.1.311" in capsys.readouterr().err
-
-
-def test_evolve_refuses_a_drifted_cli(pin: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    probe_reporting(monkeypatch, {str(pin): "2.1.311 (Claude Code)"})
-    argv = ["--panel", "p.json", "--max-usd", "1", "--max-metric-calls", "1", "--seed-sha", "HEAD"]
-    assert evolve_cli.build(argv) == 2
-    assert "2.1.311" in capsys.readouterr().err
-
-
-def test_evolve_accepts_allow_cli_drift_flag() -> None:
-    assert evolve_cli._parser().parse_args(
-        ["--panel", "p", "--max-metric-calls", "1", "--seed-sha", "x", "--allow-cli-drift"]).allow_cli_drift

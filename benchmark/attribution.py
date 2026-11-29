@@ -24,7 +24,7 @@ from typing import Iterable, Mapping
 
 from parse import extract_trajectory, output_chars
 
-from .candidate import PREAMBLE
+PREAMBLE = "prompts/preamble.md"
 
 VERSION = 1
 ARMS = ("candidate", "baseline")

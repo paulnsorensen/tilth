@@ -8,7 +8,7 @@ tilth is a Rust CLI and MCP server that gives coding agents tree-sitter outlines
 >
 > - Interfaces, prompts, and output formats change without notice.
 > - The fork makes no stability or compatibility promise.
-> - An automated evolve loop writes much of the prompt text and some source changes.
+> - A retired automated evolve loop wrote much of the prompt text and some source changes.
 > - If you need a stable tool, use [upstream tilth](https://github.com/jahala/tilth).
 
 ## Contents
@@ -20,7 +20,6 @@ tilth is a Rust CLI and MCP server that gives coding agents tree-sitter outlines
 - [Shell guard hook](#shell-guard-hook)
 - [CLI](#cli)
 - [Benchmarks](#benchmarks)
-- [Benchmark log](#benchmark-log)
 - [Relationship to upstream](#relationship-to-upstream)
 - [Credits and license](#credits-and-license)
 
@@ -214,31 +213,13 @@ When stdout is not a terminal, a file read returns the whole file.
 
 The numbers in upstream's README are upstream measurements. They do not describe this fork.
 
-The fork measures **cost per correct answer** against Claude Code with its built-in tools. The method is in [benchmark/README.md](benchmark/README.md).
-The current results do not show that the fork is cheaper than the built-in tools. The work continues.
+The fork compares tilth with Claude Code and its built-in tools. The method is in [benchmark/README.md](benchmark/README.md).
 
-- **Stock-prompt A/B (2026-11-02).** 18 tasks, 3 reps, Sonnet. Every tilth arm costs 11.6% to 15.6% more per correct answer than the built-in-tools baseline. All three cost intervals exclude 0. The tilth arms solve 52 or 53 of 54 cells; the baseline solves 54.
-- **tools-sonnet-r1 evolve round (2026-11-06).** On the held-out test split (8 tasks, 4 reps), the winning candidate scores 0.938 and the seed scores 0.812. The paired interval [-0.057, 0.220] includes 0, so no change shipped.
-- **gepa-v3 campaign (October 2026).** On the held-out test split, the campaign's last measured `main` costs 2% to 6% less per correct answer than the baseline. On the dev split, the result is within noise.
+- **Powered comparison, re-run (2026-11-22).** 23 tasks, 3 reps, Sonnet, both arms on the stock Claude Code prompt. The verdict is **parity within 15%**: tilth's mean per-task cost-per-cell delta is +0.1% (95% CI −7.7% to +8.3%). The accuracy guard does not block, but accuracy is the open risk: tilth passes 61 of 69 cells and the baseline passes 67 (Fisher p = 0.097). A benchmark fix for the `bat-2650` timeouts moves that to 64 against 68 (p = 0.208).
+- **Powered comparison (2026-11-09).** 24 tasks, 3 reps. Also parity within 15%: +5.1% (95% CI −3.3% to +14.9%). Tilth passes 66 of 72 cells and the baseline passes 70 (p = 0.275).
+- **Earlier, smaller runs.** The stock-prompt A/B (2026-11-02, 18 tasks) and the retired evolve rounds (October to 2026-11-06, 8 test tasks) could not detect effects below about 10% to 20%. Their dated records stay in the wiki.
 
-Source: [.hallouminate/wiki/benchmark-gepa-v3-evolve.md](.hallouminate/wiki/benchmark-gepa-v3-evolve.md). The cost causes are in [.hallouminate/wiki/stock-ab-trajectory-diagnosis.md](.hallouminate/wiki/stock-ab-trajectory-diagnosis.md).
-
-## Benchmark log
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmark/log/evolve-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="benchmark/log/evolve.svg" />
-  <img alt="Evolve runs over time: score against the built-in-tools baseline" src="benchmark/log/evolve.svg" width="100%" />
-</picture>
-
-The chart shows the evolve runs over time. Each run scores tilth candidates against the built-in-tools baseline.
-A score of 1.0 is cost-per-correct parity with the baseline. A score above 1.0 is cheaper per correct answer.
-Every evolve run uses a Sonnet agent model. Each band of the chart names its task panel and the resolved model.
-Scores from different panels or models do not compare, so a divider separates the bands and no line joins them.
-A table under the chart gives the real numbers per band: the dev-split pass rate and cost per correct answer of
-the baseline (built-in tools, no tilth), the tilth seed, and the tilth winner.
-Each evolve run opens its own ready PR that adds one entry to [benchmark/log/evolve.jsonl](benchmark/log/evolve.jsonl) and redraws the chart. The run builds the entry from its own state and keeps a copy in its run directory. `--benchmark-log PATH` writes to a local log and opens no PR. `benchmark/evolve/benchlog.py publish RUN_DIR --replace` rebuilds a log PR that conflicts after another one lands. The chart shows the last entry of each run id.
-The evolve loop is a GEPA search over tilth commits, which change prompt texts and `src/**`. See [benchmark/evolve/README.md](benchmark/evolve/README.md#benchmark-log).
+Source: [.hallouminate/wiki/powered-comparison-plan.md](.hallouminate/wiki/powered-comparison-plan.md). The earlier runs are in [.hallouminate/wiki/benchmark-gepa-v3-evolve.md](.hallouminate/wiki/benchmark-gepa-v3-evolve.md), and the cost causes are in [.hallouminate/wiki/stock-ab-trajectory-diagnosis.md](.hallouminate/wiki/stock-ab-trajectory-diagnosis.md).
 
 ## Relationship to upstream
 

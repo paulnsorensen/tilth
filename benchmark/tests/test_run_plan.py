@@ -1,4 +1,4 @@
-"""``run.run_plan``: the evolve loop's cell path registers the panel, stamps rows, and serves candidate binaries."""
+"""``run.run_plan``: the library cell path registers the panel, stamps rows, and serves candidate binaries."""
 
 import hashlib
 import json
@@ -16,7 +16,7 @@ import auth
 import baselines
 import panels
 import run
-from evolve_support import CHEAP, CLI_VERSION, DEV, MODEL, TEST, git, make_repo, make_world
+from plan_support import CHEAP, CLI_VERSION, DEV, MODEL, TEST, git, make_repo, make_world
 from panel_support import COMPLETE, FB_ALGORITHMS, admit_all, load, read, restratify, stub_loaders, write
 from spend import SpendLedger
 

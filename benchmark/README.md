@@ -98,7 +98,7 @@ Runner subprocesses set `DISABLE_AUTOUPDATER=1`, and the run stops before a paid
 
 The Claude CLI version is pinned in `benchmark/claude-cli.version`, because the version is part of every cell's run key.
 The runner binary is, in order: `$TILTH_BENCH_CLAUDE`; the mise install `~/.local/share/mise/installs/aqua-anthropics-claude-code/v<pin>/claude` when it exists; `claude` on PATH.
-Before it plans any cell, `run.py` and `evolve/cli.py` probe that binary with `--version` (no model call) and refuse to start when the version is not the pin. The message names the version found and the fix.
+Before it plans any cell, `run.py` probes that binary with `--version` (no model call) and refuses to start when the version is not the pin. The message names the version found and the fix.
 `--allow-cli-drift` runs anyway; the run keys then differ from the stored cells, so those cells are bought again.
 To bump the pin on purpose: install the new version (`mise install aqua:anthropics/claude-code@<new>`), write it into `benchmark/claude-cli.version`, and commit.
 A bump invalidates every stored cell's run key, so every stored cell, baselines included, is bought again (`--refreeze-baselines` for stock arms).
@@ -187,16 +187,15 @@ It flags a failure class that hits at least 25% of the cells in every arm, a cel
 It skips `reused` rows, counts a row shared by two files once, and times a chain by its slowest turn, because the timeout applies to each turn.
 
 ```bash
-python3 benchmark/panel_health.py benchmark/results/evolve/*/rows.jsonl --panel benchmark/panels/gepa-v3-long-3.json
+python3 benchmark/panel_health.py benchmark/results/<run>/rows.jsonl --panel benchmark/panels/gepa-v3-long-3.json
 ```
 
 ## Applicability judge
 
 `benchmark/judge/` labels each task `strong`, `weak`, or `none` for structural-tool applicability.
-It also critiques stripped rollouts for reflection.
+It also critiques stripped rollouts.
 It uses the claude CLI alias `opus` (`--model opus`) through an isolated, tool-less `claude -p` on the Claude subscription: `CLAUDE_CODE_OAUTH_TOKEN` when it is set, else the host `/login` session.
 The alias follows the newest opus release, and cache keys and calibration records store only `opus`.
-Evolve reflection and the proposer use the claude CLI alias `sonnet`.
 The call has no tools, MCP servers, settings, or hooks, and the prompt goes on stdin.
 A critique sees only the task prompt, allowlisted row fields, and the verbatim trajectory sidecar.
 It never sees `correctness_reason`, ground truth, gold patches, or held-out tests.
@@ -228,59 +227,25 @@ Until the judge is calibrated, critiques are withheld.
 Until then, `analyze.py` prints `## Applicability (uncalibrated)` with no label table.
 An external instance needs only a cached dataset row: the judge does not run admission.
 
-## Evolution loop
+## Diagnosis tools
 
-`benchmark/evolve/` runs a GEPA (`gepa==0.1.4`) search whose candidates are tilth commits.
-A candidate holds the four `prompts/` files that `src/` embeds, plus a cumulative `src/**` patch on `--seed-sha`.
-With `--preamble`, a candidate also holds `prompts/preamble.md`, and the `tilth_forced` arm runs with that file as its system prompt (see [Preamble arm](#preamble-arm)).
-Each cell reads the preamble from the commit of its candidate, so reflection can change it and the next cell sees the change.
-Each candidate becomes one local commit on the seed (ref `evolve/<run-id>/<content-id>`).
-The commit passes `just check`, then the hook gate (strict runs), then a cheap tier, then the panel's dev split.
-That `just check` sets `TILTH_EVOLVE_CANDIDATE=1`, so the Rust tests skip their phrase pins on `prompts/` text; CI does not set it, so the winner PR must re-pin them before it lands.
-The MCP host truncates the instructions field and each tool description past 2048 UTF-8 bytes. The preamble fills no MCP field; its cap is 4096 bytes. Reflection is told the cap of the file and its current size, and a candidate prompt file over its cap is refused before its worktree and `just check`.
-A candidate that carries the preamble outside a `--preamble` run, or that drops a component of the seed, is refused at the apply stage.
-The run log names the stage at which each candidate failed (apply, `just check`, build, hook gate, or cheap tier), with the output tail.
-Candidates run in the `tilth_forced` arm (tilth MCP only, no built-in tools) and are compared with the `baseline` arm, so `--model` accepts only Claude models.
-A task's score is `p * base / c`: pass rate times the frozen baseline mean cost over the candidate's mean rollout cost; contaminated rollouts count as incorrect.
-See [evolve/README.md](evolve/README.md) for the finish rule.
-Reflection and the `src/` proposer are isolated `claude -p` calls.
-They see only the judge's stripped records, never grader text or test-split rollouts.
-The loop buys baseline cells once and answers them from the result store afterwards.
-A candidate is accepted only after `--reruns` more rollouts.
-The finish step picks the accepted candidate with the best dev mean (the seed wins a tie), then scores only that candidate and the seed once on the test split.
-The candidate wins only if its test mean beats the seed's, and its test delta is the one reported.
-After a candidate's paid dev tier, the loop attributes its extra tokens once per content id (`evolve/attribution.py`). It uses only that candidate's dev rows and the frozen baseline dev rows, never test-split rows or grader text.
-Reflection and the `src/` proposer get a compact `attribution` record (coverage, leading causes with evidence, call shapes, errors; about 4k characters at most) and a `source_map` record, beside `scores` and `cost_pairs`.
-The `attribution` key is separate from `scores`. The `module_selector` weights the next component by the parent's leading causes (`component_hint`), picks `src_patch` within the first 2 proposals, and leaves no component unselected for more than 10 proposals in a row (hint-weighted choice with a starvation bound and an early `src_patch` turn). Each pick, with its evidence and reason, goes to `log.txt`.
-Reflection (after `</new_text>`) and the proposer (after its edits) add one `<hypothesis>` block with `metric`, `scope`, `direction`, `tolerance` and `invariants`. The run stores it in `hypotheses.jsonl`, keyed by parent and child content id, and records `met`, `unmet` or `unmeasurable` after the child's paid dev tier. Later calls see the last outcomes as a `hypothesis_feedback` record. A hypothesis never rejects a candidate and never changes a content id.
-`--replay-diagnostic N` (default 0, off) replays N seed dev cells against the seed and candidate binaries when a candidate changes `src_patch`. The `compare` result goes to `log.txt` and to later calls as a `replay` record. It never rejects a candidate and writes no result rows.
-Each run past preflight and the baseline purchase writes its entry to `<run_dir>/benchmark-entry.json` and opens its own ready PR that appends the entry to `benchmark/log/evolve.jsonl` and redraws `benchmark/log/evolve.svg` and `evolve-dark.svg`. `--benchmark-log PATH` writes to a local log and opens no PR; see [Benchmark log](evolve/README.md#benchmark-log).
+These tools explain a cost or output difference without a model call.
+The GEPA evolve loop that used them is retired; its last run was 2026-11-06.
+A tool or prompt change now passes a free offline check first, and the ship gate is the powered comparison in [.hallouminate/wiki/powered-comparison-plan.md](../.hallouminate/wiki/powered-comparison-plan.md).
+
+`replay.py` re-sends the recorded `tilth_*` calls of stored tilth-arm cells to a tilth binary in a fresh fixture workspace and reports result characters, truncation, and errors per call.
+It never runs recorded Bash and makes no model call.
+With `--candidate-binary`, it replays each cell against both binaries and prints the per-tool character delta, new error tools, and whether the final files match.
 
 ```bash
-python3 benchmark/evolve/cli.py --panel benchmark/panels/gepa-v1.json --seed-sha "$(git rev-parse HEAD)" \
-  --base-branch main --max-usd 200 --max-metric-calls 60 --cell-estimate-usd 0.5
+python3 benchmark/replay.py --rows benchmark/results/<run>/rows.jsonl --binary target/release/tilth \
+  --candidate-binary /path/to/candidate/tilth --task chain:express-edit-6 --limit 3
 ```
 
-`--max-usd` is required.
-It bounds every cell, judge, reflection, and proposer call.
-`--budget-id NAME` keeps the spend in `$TILTH_BENCH_DATA/budgets/NAME.jsonl`, so a rerun starts from the recorded spend.
-Without the flag, the evolve ledger lives in the process only.
-`--seed-sha` must be an ancestor of `origin/<--base-branch>`, the branch that the winner PR targets.
-When that remote-tracking ref does not exist, the run checks the local branch.
-`--cell-budget-usd` sets the Claude `--max-budget-usd` of every cell in the run: seed, candidate, baseline, and finish cells (default: `1.0`, the `run.py` default).
-The value must be a positive finite number; the run refuses any other value before a paid call.
-The per-cell budget is part of each cell's run key, so a run at one budget does not reuse rows bought at another budget, and it buys its baselines again.
-Evolve accepts only a Sonnet agent model: `--model` takes the Claude names in `run.MODELS` whose model is a Sonnet, and the default is `sonnet`. Any other model is a usage error (exit 2).
-Sonnet costs more per token than `haiku`, so give it a larger budget: at `$1` many external cells stop with `error_max_budget_usd`.
-`--cell-estimate-usd` defaults to `--cell-budget-usd`, so the finish reserve and a cell with no stored cost are estimated at the full per-cell budget.
-Evolve runs strict by default (`--no-strict-file-tools` opts out), and its strict hooks run with `--allow-capture` (`--no-allow-capture` opts out); see [evolve/README.md](evolve/README.md) for the seed-hook preflight and the hook gate.
-A panel row from `run.py --panel` has the same key only when that run passed `--bare` and the same `--max-budget-usd`, passed `--strict-file-tools` with its hook commit equal to the evolve `--seed-sha`, passed `--allow-capture` (unless the evolve run passed `--no-allow-capture`), and did not pass `--reasoning-effort`.
-The evolve run refuses before any paid call unless `claude auth status` reports subscription auth (`oauth_token` with `CLAUDE_CODE_OAUTH_TOKEN`, else `claude.ai`).
-With the token, evolve and judge calls use an empty temp `CLAUDE_CONFIG_DIR`; with a `/login` session they keep the host config dir, which holds its credentials, and `--setting-sources ""` with `--strict-mcp-config` keeps its settings and MCP servers out.
-A call whose init event shows an API key stops the run with the `auth` reason, and its cost stays on the ledger.
-The finish step holds back the test-split cost of two finalists, the dev winner and the seed.
-A non-seed winner is pushed as `evolve/<run-id>-winner` and opened as one draft PR; nothing is merged.
-Run logs, delta reports, and candidate worktrees live under the gitignored `benchmark/results/evolve/<run-id>/`.
+`attribution.py` (`summarize`) compares tool-result characters of tilth rows with baseline rows per task: per-tool sums, call shapes, error classes, read breadth, and the leading causes of the excess.
+It reads only `task`, `contaminated`, and `trajectory_path` from a row, never a grader field.
+
+`deepdiag.py` (`DeepDiagnosis`) runs one isolated, read-only Codex call over neutrally named dev trajectories and returns a ranked, scrubbed list of causes. Its Codex spend is not on the Anthropic ledger.
 
 ## Larger Luna edit task
 
@@ -587,7 +552,7 @@ python benchmark/run.py \
   --reps 5 --max-cells 15 --max-budget-usd 10 --max-usd 150 --arm-order-seed 20260929
 
 # Claude runs are strict by default; pass --no-strict-file-tools to opt out
-# --allow-capture: every hook call uses `tilth hook --allow-capture` (off by default here; on by default in evolve)
+# --allow-capture: every hook call uses `tilth hook --allow-capture` (off by default)
 python benchmark/run.py --tasks all --models haiku --reps 1 --modes tilth_forced --max-usd 20
 
 # Preamble arm: the tilth arms run with prompts/preamble.md as their system prompt
@@ -595,7 +560,7 @@ python benchmark/run.py --tasks rg_search_dispatch --models haiku --reps 1 --mod
   --preamble --max-usd 5
 ```
 
-`--strict-file-tools` is the default for Claude runs (`--no-strict-file-tools` opts out; a mixed Claude and non-Claude run needs an explicit choice, and Codex and opencode never run strict). It gives the native arm Read, Edit, Write, Grep, Glob, and Bash. Both MCP arms get Bash and their own MCP tools, with no native file tools. All three arms guard Bash with `tilth hook` (exec form, `onFailure: block`, so a missing binary denies). A tilth arm runs its own binary with `hook --hint tilth`; the baseline runs the binary built at the hook commit with `hook --hint native`. The hook commit is the checkout's `HEAD` (the seed hook), even with `--candidate-sha`; `run_plan(strict_file_tools=True, hook_sha=...)` takes it explicitly. A strict run needs Claude CLI >= 2.1.295 (exec-form hooks and `onFailure: block`) and refuses an older one. The hook denies shell file reads, searches, and writes; see `src/hook`. With `--allow-capture`, every hook call of the run (the cell hook, the probes, and the replay audit) uses `tilth hook --allow-capture`, so a command can write its own output to a file; the flag is in the argv of each hooked cell, so it is in the run key. `run.py` leaves it off by default, and an evolve run turns it on by default. Before any paid strict cell, the run probes every distinct hook binary (each tilth arm's binary with `--hint tilth`, the hook-commit build with `--hint native`) with one allow event (`go test ./...`, exit 0) and one deny event (`cat src/lib.rs`, exit 2, with the matching hint text). A binary that fails the probe, such as one built before `tilth hook` existed, refuses the run before any spend (`parser.error` in `run.py`, `HookProbeFailed` from `run_plan`). The wozcode arm has no native file tools, but its denials use `--hint native` and name them; read its denial text with that in mind. After each cell, the audit replays every Bash call through the hook binary built at the hook commit. A call that ran and that hook denies fails the cell as `hook_loosened`, whichever arm made it, so the seed hook is the floor for a candidate hook. This controls tool use, not code run by tests or MCP servers; it is not a security sandbox. Raw streams retain denied attempts, and result rows record `strict_file_tools`, `hook_source_key`, and the count of Bash calls that the hook-commit hook denies (a call that only a candidate hook denied is not counted).
+`--strict-file-tools` is the default for Claude runs (`--no-strict-file-tools` opts out; a mixed Claude and non-Claude run needs an explicit choice, and Codex and opencode never run strict). It gives the native arm Read, Edit, Write, Grep, Glob, and Bash. Both MCP arms get Bash and their own MCP tools, with no native file tools. All three arms guard Bash with `tilth hook` (exec form, `onFailure: block`, so a missing binary denies). A tilth arm runs its own binary with `hook --hint tilth`; the baseline runs the binary built at the hook commit with `hook --hint native`. The hook commit is the checkout's `HEAD` (the seed hook), even with `--candidate-sha`; `run_plan(strict_file_tools=True, hook_sha=...)` takes it explicitly. A strict run needs Claude CLI >= 2.1.295 (exec-form hooks and `onFailure: block`) and refuses an older one. The hook denies shell file reads, searches, and writes; see `src/hook`. With `--allow-capture`, every hook call of the run (the cell hook, the probes, and the replay audit) uses `tilth hook --allow-capture`, so a command can write its own output to a file; the flag is in the argv of each hooked cell, so it is in the run key. `run.py` leaves it off by default. Before any paid strict cell, the run probes every distinct hook binary (each tilth arm's binary with `--hint tilth`, the hook-commit build with `--hint native`) with one allow event (`go test ./...`, exit 0) and one deny event (`cat src/lib.rs`, exit 2, with the matching hint text). A binary that fails the probe, such as one built before `tilth hook` existed, refuses the run before any spend (`parser.error` in `run.py`, `HookProbeFailed` from `run_plan`). The wozcode arm has no native file tools, but its denials use `--hint native` and name them; read its denial text with that in mind. After each cell, the audit replays every Bash call through the hook binary built at the hook commit. A call that ran and that hook denies fails the cell as `hook_loosened`, whichever arm made it, so the seed hook is the floor for a candidate hook. This controls tool use, not code run by tests or MCP servers; it is not a security sandbox. Raw streams retain denied attempts, and result rows record `strict_file_tools`, `hook_source_key`, and the count of Bash calls that the hook-commit hook denies (a call that only a candidate hook denied is not counted).
 
 #### Preamble arm
 
@@ -642,7 +607,7 @@ python benchmark/run.py --modes-json stock.json --preamble ...
 # the preamble replaces the system prompt (built-in tilth arm)
 python benchmark/run.py --modes tilth_forced --preamble ...
 ```
-`run_plan(preamble=True)` is the same switch for library callers such as evolve.
+`run_plan(preamble=True)` is the same switch for library callers.
 
 **Analyze:**
 
