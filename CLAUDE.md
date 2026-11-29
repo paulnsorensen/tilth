@@ -61,7 +61,7 @@ docs/                  User docs: cli.md (CLI flags), hosts.md (`tilth install` 
 npm/                   Upstream's npm wrapper. The fork does not publish it; it stays for upstream syncs.
 npm-nightly/           The fork's published npm wrapper (@paulnsorensen/tilth-nightly): postinstall downloads the binary, run.js proxies to it.
 benchmark/             Evaluation harness (see Benchmarks section below).
-benchmark/log/         Committed append-only evolve run log (evolve.jsonl) and its light/dark SVG charts.
+benchmark/log/         Committed evolve run log (evolve.jsonl) and its light/dark SVG charts. Read-only history: the GEPA evolve loop is retired.
 prompts/               MCP server instruction source (mcp.md), tool descriptions (tools/*.md), and the launcher preamble (preamble.md). Embedded into the binary at compile time; mcp.md is regenerated into AGENTS.md.
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/mcp.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
@@ -138,9 +138,8 @@ python benchmark/run.py --models haiku --reps 3 --tasks rg_search_dispatch,rg_tr
 # Models: sonnet, opus, haiku (claude CLI aliases), sonnet46, sonnet5, opus5, haiku45 (pinned IDs), gpt5, luna56, o3, gpt5mini
 # Modes: baseline (built-in tools), tilth_forced (tilth MCP only; Claude runs strict by default, --no-strict-file-tools opts out)
 # --allow-capture: every hook call uses `tilth hook --allow-capture`, so a command can write its own output to a file;
-#   off by default in run.py, on by default in evolve (--no-allow-capture opts out)
-# --preamble: tilth arms run with prompts/preamble.md as their system prompt (Claude and Codex models only);
-#   evolve's --preamble also evolves that file as a text component
+#   off by default
+# --preamble: tilth arms run with prompts/preamble.md as their system prompt (Claude and Codex models only)
 # Tasks: all, or comma-separated names from benchmark/tasks/*.py
 # --max-usd is required whenever any cell is not already in the result store; matching completed cells are reused, not re-run
 ```
@@ -191,4 +190,11 @@ Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to
 - Framing ("DO NOT" works better than "IMPORTANT:" for weaker models)
 - Concrete examples (tool call patterns, not abstract descriptions)
 
-Test hand-written instruction changes with haiku benchmarks on hard tasks (`rg_search_dispatch`, `rg_trait_implementors`, `gin_servehttp_flow`). Instruction changes that come from an evolve run (`benchmark/evolve/`) are exempt: the evolve panel score is their evidence.
+Test hand-written instruction changes with haiku benchmarks on hard tasks (`rg_search_dispatch`, `rg_trait_implementors`, `gin_servehttp_flow`).
+
+The wiki records the gate for a tool or prompt change in `.hallouminate/wiki/roadmaps/tilth-vs-builtin/` and `.hallouminate/wiki/powered-comparison-plan.md`:
+
+- Each change passes a free offline check before any paid run. For a change to tool output size, the check is `benchmark/replay.py` over stored cells.
+- Each paid run states its budget, and the user approves the budget before launch.
+- A paid check of one change runs only on the affected tasks and reuses the stored baseline cells.
+- The powered comparison is the gate to ship: 24 tasks × 3 reps, the mean per-task cost-per-cell delta with a task bootstrap CI, and an accuracy guard. It replaces the 8-task evolve test split. A fresh comparison runs after about four changes, with explicit approval.

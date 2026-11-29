@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from evolve import replay
+import replay
 
 BINARY = Path(__file__).resolve().parents[2] / "target" / "debug" / "tilth"
 needs_binary = pytest.mark.skipif(not BINARY.is_file(), reason="target/debug/tilth is not built")

@@ -1,9 +1,9 @@
 """Diagnostic replay of a recorded cell's tilth tool calls against a tilth binary; makes no model calls.
 
-The evolve loop pays minutes and dollars per candidate to learn whether a ``src/`` change shrinks tool
-output. This module re-sends a seed cell's recorded ``tilth_*`` calls to one persistent ``tilth --mcp``
-server in a fresh fixture workspace and measures result size and error status. It never rejects a
-candidate: ``replay_cell`` reports, ``compare`` diffs two reports, and nothing here is wired into the loop.
+A paid cell costs minutes and dollars to learn whether a ``src/`` change shrinks tool output. This module
+re-sends a recorded cell's ``tilth_*`` calls to one persistent ``tilth --mcp`` server in a fresh fixture
+workspace and measures result size and error status, for free. ``replay_cell`` reports, and ``compare``
+diffs a seed report against a candidate report; neither scores or rejects a build.
 
 Recorded Bash is never executed. A Bash call the recorded run never ran (a hook blocked it) or one on a
 small read-only allowlist is skipped; so is a build or test command (``cargo test``, ``npm test``, ...), counted
@@ -587,5 +587,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     raise SystemExit(main())

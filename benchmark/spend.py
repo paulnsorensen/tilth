@@ -1,11 +1,9 @@
 """Run-wide spend ledger shared by every paid call in a benchmark run.
 
-Agent cells, judge calls, and the evolve loop's reflection and proposer calls all
-charge the same ledger, so one ``--max-usd`` ceiling bounds the whole run. Callers
-check ``would_cross`` with their own estimate before a call and ``charge`` its
-cost afterwards. ``reserve`` holds back part of the ceiling: the evolve loop sets
-it during its search so every check, the judge's included, leaves the finish
-phase's budget unspent, then sets it to 0 for finish.
+Agent cells and judge calls charge the same ledger, so one ``--max-usd`` ceiling
+bounds the whole run. Callers check ``would_cross`` with their own estimate before
+a call and ``charge`` its cost afterwards. ``reserve`` holds back part of the
+ceiling, so every check, the judge's included, leaves that part unspent.
 
 A ledger built with ``SpendLedger.persistent`` also keeps its charges in an append-only file under
 ``$TILTH_BENCH_DATA/budgets/``, so a rerun of a stopped command starts from the spend already recorded.

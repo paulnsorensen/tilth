@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import run
 from config import REPO_ROOT, ModeConfig
 from conftest import StoreTask
-from evolve_support import DEV, MODEL, git, make_repo, make_world, seed_files
+from plan_support import DEV, MODEL, git, make_repo, make_world, seed_files
 from spend import SpendLedger
 
 _FAKE_HOOK = """#!{python}

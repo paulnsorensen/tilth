@@ -15,7 +15,7 @@ leaves too little headroom for a loaded host.
 Only paid rows count: a row with ``reused: true`` is a copy of a stored cell. A row
 that two files share (same ``run_key`` and ``trajectory_path``) counts once.
 
-    python3 benchmark/panel_health.py results/evolve/*/rows.jsonl --panel benchmark/panels/gepa-v3-long-2.json
+    python3 benchmark/panel_health.py results/<run>/rows.jsonl --panel benchmark/panels/gepa-v3-long-3.json
 """
 
 import argparse

@@ -1,11 +1,9 @@
-"""The append-only evolve benchmark log: one entry per finished run, and its light and dark SVG charts.
+"""The retired evolve benchmark log: its committed entries and their light and dark SVG charts.
 
-Every run here writes to a temp log; no test touches the committed ``benchmark/log/``.
+Every redraw here writes to a temp log; no test touches the committed ``benchmark/log/``.
 """
 
-import json
 import os
-import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -15,12 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import run
-from evolve import benchlog, chart, engine
-from evolve.gitops import GitError
-from evolve.loop import EvolveError, Evolution
-from evolve_support import (DEV, TEST, child, log_text, main, make_world, mcp, scripted_engine, seed_candidate,
-                            seed_files)
+from evolve import benchlog, chart
 
 ENTRY_KEYS = {
     "schema", "run_id", "recorded_at", "seed_sha", "tilth_version", "panel", "model", "model_id", "preamble",
@@ -29,222 +22,10 @@ ENTRY_KEYS = {
 }
 
 
-def weak_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """A seed that fails every dev and test task, so a child that passes them opens a draft PR."""
-    return make_world(monkeypatch, tmp_path, seed_files(mcp(dev_a="0", dev_b="0", cheap_a="1", test_a="0")))
-
-
-def use_engine(monkeypatch: pytest.MonkeyPatch, candidates: list[dict] = ()) -> None:
-    fake, _seen = scripted_engine(list(candidates))
-    monkeypatch.setattr(engine, "optimize_anything", fake)
-
-
-def winning_child() -> dict:
-    return child(seed_candidate(), dev_a="1", dev_b="1", cheap_a="1", test_a="1")
-
-
-def entries(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
-
-
 def parses_as_svg(path: Path) -> bytes:
     data = path.read_bytes()
     assert ElementTree.fromstring(data).tag == "{http://www.w3.org/2000/svg}svg"
     return data
-
-
-def run_entry(world, run_id: str = "run1") -> dict:
-    """The entry that the run wrote to its own run directory."""
-    return json.loads((run.RESULTS_DIR / "evolve" / run_id / "benchmark-entry.json").read_text())
-
-
-def assert_no_round_trip_lines(world) -> None:
-    """The run builds its entry from memory, so its log holds no line that only served a text round trip."""
-    for line in log_text(world).splitlines():
-        assert not line.startswith(("run: ", "frontier: ", "arms: ")), line
-
-
-def test_a_draft_pr_run_appends_one_entry_and_draws_both_charts(monkeypatch: pytest.MonkeyPatch,
-                                                               tmp_path: Path) -> None:
-    world = weak_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch, [winning_child()])
-    log = tmp_path / "bench" / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    [entry] = entries(log)
-    assert set(entry) == ENTRY_KEYS
-    assert entry["schema"] == benchlog.SCHEMA == 2
-    assert entry["run_id"] == "run1" and entry["seed_sha"] == world.seed_sha
-    assert entry["recorded_at"].endswith("Z")
-    assert entry["panel"] == "evolve-fixture" and entry["model"] == "sonnet5" and entry["preamble"] is False
-    assert entry["outcome"] == "pr_opened" and entry["pr_url"] == "https://example.invalid/pr/1"
-    assert entry["seed_dev_mean"] == 0.0
-    assert entry["best_dev_mean"] == pytest.approx(1.0) and len(entry["best_cid"]) == 12
-    assert entry["test_means"] == {entry["best_cid"]: 1.0, **{cid: 0.0 for cid in entry["test_means"]
-                                                               if cid != entry["best_cid"]}}
-    assert len(entry["test_means"]) == 2
-    assert entry["paired_test_delta"] == {"point": 1.0, "low": 1.0, "high": 1.0, "tasks": 1}
-    assert entry["pass_rate_delta"] == 1.0
-    assert set(entry["spend"]) == {"cells", "judge", "reflection", "proposer", "total", "max_usd"}
-    assert entry["spend"]["max_usd"] == 100.0 and entry["spend"]["total"] > 0
-    # The fixture rows carry no tilth_version, so the entry records null rather than a guess.
-    assert entry["tilth_version"] is None
-    light, dark = parses_as_svg(log.with_suffix(".svg")), parses_as_svg(log.with_name("evolve-dark.svg"))
-    assert light != dark and b"<title>run1: draft PR opened</title>" in light
-    assert f"benchmark log: appended run1 to {log}" in log_text(world)
-    assert run_entry(world) == entry
-    assert_no_round_trip_lines(world)
-
-    # A second run appends a line, keeps the first byte for byte, and redraws both charts.
-    first_line = log.read_text()
-    assert main(world, "--benchmark-log", str(log), "--run-id", "run2") == 0
-    assert log.read_text().startswith(first_line)
-    assert [entry["run_id"] for entry in entries(log)] == ["run1", "run2"]
-    assert parses_as_svg(log.with_suffix(".svg")) != light
-    assert parses_as_svg(log.with_name("evolve-dark.svg")) != dark
-
-
-def test_a_no_improvement_run_appends_an_entry_with_no_test_split(monkeypatch: pytest.MonkeyPatch,
-                                                                tmp_path: Path) -> None:
-    world = make_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch)
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    [entry] = entries(log)
-    assert entry["outcome"] == "no_improvement" and entry["pr_url"] is None
-    assert entry["seed_dev_mean"] == pytest.approx(1.0)
-    assert entry["best_cid"] is None and entry["best_dev_mean"] is None
-    assert entry["test_means"] is None and entry["paired_test_delta"] is None and entry["pass_rate_delta"] is None
-    assert entry["stop_reason"] == "metric-call budget"
-    assert entry["spend"] is not None
-    assert run_entry(world) == entry
-    assert_no_round_trip_lines(world)
-
-
-def test_an_incomplete_run_appends_an_entry_and_keeps_its_exit_code(monkeypatch: pytest.MonkeyPatch,
-                                                                   tmp_path: Path) -> None:
-    world = make_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch)
-    real_search = Evolution.search
-
-    def ceiling_search(self):
-        self.stop.set("ceiling")
-        return real_search(self)
-
-    monkeypatch.setattr(Evolution, "search", ceiling_search)
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 1
-
-    [entry] = entries(log)
-    assert entry["outcome"] == "incomplete" and entry["stop_reason"] == "ceiling"
-    assert entry["pr_url"] is None and entry["paired_test_delta"] is None
-
-    assert run_entry(world) == entry
-
-
-def test_a_malformed_log_line_names_its_place_and_keeps_the_run_result(monkeypatch: pytest.MonkeyPatch,
-                                                                      tmp_path: Path) -> None:
-    log = tmp_path / "evolve.jsonl"
-    log.write_text('{"run_id": "ok"}\n{not json\n')
-    with pytest.raises(ValueError, match=rf"^{re.escape(str(log))}:2: "):
-        benchlog.load(log)
-    world = make_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch)
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    [failure] = [line for line in log_text(world).splitlines() if line.startswith("benchmark log: ")]
-    assert failure.startswith(f"benchmark log: redraw failed (ValueError: {log}:2: ")
-    assert run_entry(world)["outcome"] == "no_improvement"
-
-
-def raise_git_error(*_args, **_kwargs):
-    raise GitError(["push"], "rejected")
-
-
-def raise_gh_error(*_args, **_kwargs):
-    raise subprocess.CalledProcessError(1, ["gh", "pr", "create"], stderr="gh: no network")
-
-
-def broken_search(_self):
-    raise EvolveError("the seed is not on the accepted frontier")
-
-
-@pytest.mark.parametrize(("fault", "outcome"), [("push", "refused"), ("create", "pr_failed"), ("run", "failed")])
-def test_a_finish_fault_records_its_outcome_kind(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str,
-                                                outcome: str) -> None:
-    world = weak_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch, [winning_child()])
-    if fault == "push":
-        monkeypatch.setattr(world.pr, "push", raise_git_error)
-    elif fault == "create":
-        monkeypatch.setattr(world.pr, "create_draft", raise_gh_error)
-    else:
-        monkeypatch.setattr(Evolution, "search", broken_search)
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 1
-
-    [entry] = entries(log)
-    assert run_entry(world) == entry
-    assert entry["outcome"] == outcome and entry["pr_url"] is None
-    assert_no_round_trip_lines(world)
-    if fault == "run":
-        assert entry["test_means"] is None and entry["paired_test_delta"] is None and entry["best_cid"] is None
-    else:
-        assert entry["paired_test_delta"] == {"point": 1.0, "low": 1.0, "high": 1.0, "tasks": 1}
-        assert entry["pass_rate_delta"] == 1.0 and len(entry["test_means"]) == 2
-
-
-def test_the_entry_records_the_version_that_the_seed_build_reports(monkeypatch: pytest.MonkeyPatch,
-                                                                   tmp_path: Path) -> None:
-    world = weak_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch, [winning_child()])
-
-    def versioned(task_name, mode_name, model_name, repetition, **kwargs):
-        row = world.fake_run_single(task_name, mode_name, model_name, repetition, **kwargs)
-        sha = run.MODES[mode_name].git_sha
-        return {**row, "tilth_version": f"0.0.0-experimental+{sha[:7]}"} if sha else row
-
-    monkeypatch.setattr(run, "run_single", versioned)
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    # Each candidate build reports its own commit; the entry keeps the seed's, with its build suffix.
-    [entry] = entries(log)
-    assert entry["outcome"] == "pr_opened"
-    assert entry["tilth_version"] == f"0.0.0-experimental+{world.seed_sha[:7]}"
-
-@pytest.mark.parametrize("failing", ["log", "chart"])
-def test_a_log_or_chart_failure_keeps_the_exit_code_and_the_finish_result(monkeypatch: pytest.MonkeyPatch,
-                                                                          tmp_path: Path, failing: str) -> None:
-    world = weak_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch, [winning_child()])
-    if failing == "log":
-        blocker = tmp_path / "not-a-dir"
-        blocker.write_text("")
-        log = blocker / "evolve.jsonl"
-    else:
-        log = tmp_path / "evolve.jsonl"
-
-        def broken(*_args, **_kwargs):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(benchlog, "redraw", broken)
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    text = log_text(world)
-    assert "finish: draft PR opened from evolve/run1-winner" in text
-    assert world.pr.pushes
-    [failure] = [line for line in text.splitlines() if line.startswith("benchmark log: ")]
-    assert failure.startswith(f"benchmark log: {'append' if failing == 'log' else 'redraw'} failed (")
-    assert text.rstrip().splitlines()[-1] == failure
 
 
 def sample_entry(run_id: str, recorded_at: str, **fields) -> dict:
@@ -368,16 +149,6 @@ def test_the_committed_charts_match_the_committed_log(tmp_path: Path) -> None:
     assert dark.read_text() == chart.render(rows, "dark")
 
 
-def test_loading_benchlog_does_not_load_the_chart() -> None:
-    """loop.py imports benchlog, so an import fault in chart.py must not stop a run before preflight."""
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from evolve import benchlog; "
-            "print('evolve.chart' in sys.modules)")
-    done = subprocess.run([sys.executable, "-c", code, str(Path(benchlog.__file__).parent.parent)],
-                          capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ""})
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "False"
-
-
 def test_the_redraw_script_runs_without_the_harness(tmp_path: Path) -> None:
     log = tmp_path / "evolve.jsonl"
     script = Path(benchlog.__file__)
@@ -387,88 +158,8 @@ def test_the_redraw_script_runs_without_the_harness(tmp_path: Path) -> None:
     parses_as_svg(log.with_suffix(".svg"))
 
 
-# --- Sonnet only, the model on the chart, and the baseline arm next to tilth ---
-
-
-def test_the_evolve_agent_model_is_sonnet_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-                                               capsys: pytest.CaptureFixture[str]) -> None:
-    from evolve import cli
-
-    sonnet = [name for name in run.MODELS if run.RUNNERS[name] == "claude" and "sonnet" in run.MODELS[name]]
-    assert benchlog.sonnet_models() == sorted(sonnet) and "haiku" not in sonnet
-    assert cli._parser().get_default("model") == "sonnet"
-    world = make_world(monkeypatch, tmp_path)
-
-    with pytest.raises(SystemExit) as exit_:
-        main(world, "--model", "haiku")
-
-    assert exit_.value.code == 2
-    assert world.runner_calls() == []
-    err = capsys.readouterr().err
-    # argparse quotes the choices from Python 3.13 on and does not before, so match the names alone.
-    choices = err.rsplit("choose from", 1)[-1]
-    assert "invalid choice: 'haiku'" in err and all(name in choices for name in sonnet)
-
-
-def expected_arm(world, tasks: tuple[str, ...], mode: str, keep) -> dict:
-    """The arm numbers of the stub runner's cells of ``mode`` on ``tasks`` whose candidate sha ``keep`` accepts."""
-    cells = {(task, rep): sha for task, call_mode, rep, sha in world.calls
-             if call_mode == mode and task in tasks and keep(sha)}
-    passed = [world.outcome(task, mode, rep, sha) == "1" for (task, rep), sha in cells.items()]
-    costs = [world.costs.get(task, world.cost) * world.sha_scale.get(sha, 1.0) for (task, _rep), sha in cells.items()]
-    return {"pass_rate": sum(passed) / len(cells), "mean_cost_usd": sum(costs) / len(cells),
-            "cost_per_correct_usd": sum(costs) / sum(passed) if any(passed) else None, "cells": len(cells)}
-
-
-def assert_arm(found: dict, expected: dict) -> None:
-    assert set(found) == {"pass_rate", "mean_cost_usd", "cost_per_correct_usd", "cells"}
-    assert found["cells"] == expected["cells"]
-    for key in ("pass_rate", "mean_cost_usd", "cost_per_correct_usd"):
-        assert found[key] == (None if expected[key] is None else pytest.approx(expected[key], abs=1e-6)), key
-
-
-def test_a_draft_pr_run_records_baseline_seed_and_best_arms(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    world = weak_world(monkeypatch, tmp_path)
-    world.baseline = {"cheap_a": "0", "dev_a": "10", "dev_b": "1", "test_a": "01"}
-    world.costs = {"cheap_a": 0.1, "dev_a": 0.2, "dev_b": 0.5, "test_a": 0.3}
-    use_engine(monkeypatch, [winning_child()])
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    [entry] = entries(log)
-    assert entry["outcome"] == "pr_opened"
-    [(winner_sha, _branch)] = world.pr.pushes
-    is_seed, is_best = (lambda sha: sha != winner_sha), (lambda sha: sha == winner_sha)
-    arms = entry["arms"]
-    assert set(arms) == {"dev", "test"} and set(arms["dev"]) == set(arms["test"]) == {"baseline", "seed", "best"}
-    for split, tasks in (("dev", DEV), ("test", TEST)):
-        assert_arm(arms[split]["baseline"], expected_arm(world, tasks, "baseline", lambda sha: True))
-        assert_arm(arms[split]["seed"], expected_arm(world, tasks, "tilth_forced", is_seed))
-        assert_arm(arms[split]["best"], expected_arm(world, tasks, "tilth_forced", is_best))
-    # Spot values from the marks: baseline dev passes 3 of 4 cells; the seed passes none, so it has no cost per correct.
-    assert arms["dev"]["baseline"]["pass_rate"] == 0.75 and arms["dev"]["baseline"]["cells"] == 4
-    assert arms["dev"]["seed"]["cost_per_correct_usd"] is None and arms["test"]["best"]["pass_rate"] == 1.0
-    assert arms["test"]["baseline"]["cost_per_correct_usd"] == pytest.approx(0.6)
-    assert_no_round_trip_lines(world)
-    # The fixture rows carry no resolved model, so the entry records null rather than a guess.
-    assert entry["model_id"] is None
-
-
-def test_a_no_improvement_run_records_dev_arms_and_no_test_arms(monkeypatch: pytest.MonkeyPatch,
-                                                                tmp_path: Path) -> None:
-    world = make_world(monkeypatch, tmp_path)
-    use_engine(monkeypatch)
-    log = tmp_path / "evolve.jsonl"
-
-    assert main(world, "--benchmark-log", str(log)) == 0
-
-    [entry] = entries(log)
-    assert entry["arms"]["test"] is None and entry["arms"]["dev"]["best"] is None
-    assert_arm(entry["arms"]["dev"]["baseline"], expected_arm(world, DEV, "baseline", lambda sha: True))
-    assert_arm(entry["arms"]["dev"]["seed"], expected_arm(world, DEV, "tilth_forced", lambda sha: True))
-
-
+def arm(pass_rate: float, cost_per_correct: float | None) -> dict:
+    return {"pass_rate": pass_rate, "mean_cost_usd": 0.25, "cost_per_correct_usd": cost_per_correct, "cells": 4}
 def arm(pass_rate: float, cost_per_correct: float | None) -> dict:
     return {"pass_rate": pass_rate, "mean_cost_usd": 0.25, "cost_per_correct_usd": cost_per_correct, "cells": 4}
 

@@ -12,7 +12,6 @@ import pytest
 import chains
 import panels
 import run
-from evolve.loop import task_score
 from spend import SpendLedger
 from tasks.base import GroundTruth, Task, TaskSource
 
@@ -373,14 +372,14 @@ def test_the_chain_row_totals_the_conversation(world, monkeypatch, tmp_path) -> 
     assert log.read_text().count('"type": "result"') == 3
 
 
-def test_a_chain_row_scores_through_the_existing_path(world, monkeypatch) -> None:
+def test_a_chain_row_is_correct_only_when_every_turn_is(world, monkeypatch) -> None:
     Script(monkeypatch, [("s1", "alpha", 0.1), ("s1", "wrong", 0.1), ("s1", "gamma", 0.1)])
     failed = run_chain()
     Script(monkeypatch, GOOD)
     passed = run_chain()
 
-    assert task_score([passed], "chain:t3", 0.6) == pytest.approx(1.0)
-    assert task_score([failed], "chain:t3", 0.6) == 0.0
+    assert passed["correct"] is True
+    assert failed["correct"] is False
 
 
 def test_a_non_claude_model_cannot_chain(world, monkeypatch) -> None:

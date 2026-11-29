@@ -9,7 +9,7 @@ prereqs: []
 
 ## Intent
 
-`benchmark/evolve/replay.py` sends the tilth calls of a recorded cell to a candidate binary with no model calls. It reports result characters by tool and new errors.
+`benchmark/replay.py` (at `benchmark/evolve/replay.py` until 2026-11-29) sends the tilth calls of a recorded cell to a candidate binary with no model calls. It reports result characters by tool and new errors.
 It cannot yet replay the cells that carry the content gap:
 
 - `_cells` selects only `tilth_forced` rows, so it skips the stock-prompt arms.

@@ -11,7 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=GIT_DIR");
     // Read Cargo's values at run time, not with `env!`. Checkouts that share one target
-    // directory (evolve candidates, the benchmark tests) also share this compiled script, so
+    // directory (worktrees, the benchmark tests) also share this compiled script, so
     // a compile-time value would keep the path of the checkout that compiled it.
     let package = cargo_value("CARGO_PKG_VERSION");
     let manifest_dir = cargo_value("CARGO_MANIFEST_DIR");

@@ -1,5 +1,7 @@
 # Benchmark GEPA overhaul gotchas
 
+> **Retired (2026-11-29).** The repository no longer has the GEPA evolve loop or the `gepa` dependency. This page is a dated record. The harness, grading, and external-task gotchas still apply; the gepa 0.1.4 integration gotchas do not.
+
 The October 2026 GEPA overhaul hit three groups of silent failures: harness flags and grading, gepa 0.1.4 integration, and external-task data.
 Each item below names the guard that fixes it. The guards are on [Benchmark GEPA loop invariants and guards](benchmark-gepa-invariants.md).
 PR #312 is the all-in-one provenance PR. It closes unmerged, and the work lands as the stacked PRs #313-#319.

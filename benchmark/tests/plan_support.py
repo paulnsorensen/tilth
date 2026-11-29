@@ -1,6 +1,6 @@
-"""Hermetic scaffolding for the evolution-loop tests: a tiny tilth-shaped repo, a fixture panel, stub cells and judge.
+"""Hermetic scaffolding for the ``run.run_plan`` tests: a tiny tilth-shaped repo, a fixture panel, and stub cells.
 
-Candidate outcomes are written into the candidate itself: a ``score:`` line in
+Cell outcomes are written into the served commit: a ``score:`` line in
 ``prompts/mcp.md`` such as ``score: dev_a=10 cheap_a=1`` gives each task one
 character per repetition (``1`` correct, ``0`` incorrect, ``C`` correct but
 contaminated, ``E`` an errored cell, ``B`` a cell that spent its Claude budget cap,
@@ -12,7 +12,6 @@ reaches a model, a network, or cargo.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -26,11 +25,8 @@ import baselines
 import panels
 import run
 from config import REPO_ROOT, ModeConfig
-from evolve import materialize as evolve_materialize
-from evolve import proposer as evolve_proposer
-from judge import core as judge_core
 from judge import config as judge_config
-from judge.store import Agreement
+from judge import core as judge_core
 from tasks.base import GroundTruth, TaskSource
 
 CHEAP = ("cheap_a",)
@@ -100,7 +96,7 @@ def seed_files(instructions: str = SEED_MCP) -> dict[str, str]:
         "AGENTS.md": "<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n"
                      + instructions + "\n",
         "scripts/regen-agents-md.sh": (REPO_ROOT / "scripts" / "regen-agents-md.sh").read_text(),
-        "benchmark/run.py": "# the harness; never visible to a proposer\n",
+        "benchmark/run.py": "# the harness\n",
     }
 
 
@@ -117,20 +113,9 @@ def make_repo(path: Path, files: dict[str, str] | None = None) -> str:
     return git("rev-parse", "HEAD", cwd=path).strip()
 
 
-def seed_candidate(files: dict[str, str] | None = None) -> dict[str, str]:
-    files = files or seed_files()
-    return {**{name: files[name] for name in ("prompts/mcp.md", "prompts/tools/read.md",
-                                             "prompts/tools/search.md", "prompts/tools/write.md")},
-            "src_patch": ""}
-
-
-def child(parent: dict[str, str], **scores: str) -> dict[str, str]:
-    return {**parent, "prompts/mcp.md": mcp(**scores)}
-
-
 @dataclass
-class EvolveTask:
-    """A local task with grader material the reflection side must never see."""
+class FixtureTask:
+    """A local task with grader material that no cell output may hold."""
 
     name: str
     repo: str = "synthetic"
@@ -156,7 +141,7 @@ class EvolveTask:
         return True, "expected answer"
 
 
-def fixture_panel(name: str = "evolve-fixture", dev: tuple[str, ...] = DEV,
+def fixture_panel(name: str = "plan-fixture", dev: tuple[str, ...] = DEV,
                   test: tuple[str, ...] = TEST) -> panels.Panel:
     members = tuple(panels.Member(id=task, family="local", language="rust", split=split)
                     for split, tasks in (("cheap", CHEAP), ("dev", dev), ("test", test)) for task in tasks)
@@ -165,72 +150,21 @@ def fixture_panel(name: str = "evolve-fixture", dev: tuple[str, ...] = DEV,
 
 
 @dataclass
-class StubJudge:
-    """A judge double: labels, calibration, and critiques, each recorded."""
-
-    labels: dict[str, str] = field(default_factory=dict)
-    calibrated: bool = False
-    critique_error: Exception | None = None
-    label_errors: dict[str, Exception] = field(default_factory=dict)
-    critiques: list[tuple[dict, str | None]] = field(default_factory=list)
-    labelled: list[str] = field(default_factory=list)
-
-    def applicability(self, task: object) -> str:
-        name = getattr(task, "name", task)
-        self.labelled.append(name)
-        if name in self.label_errors:
-            raise self.label_errors[name]
-        return self.labels.get(name, "strong")
-
-    def calibrate(self, labels: object) -> Agreement:
-        return Agreement(calibrated=self.calibrated, reason="" if self.calibrated else "kappa 0.10 below 0.6",
-                         label_kappa=0.9 if self.calibrated else 0.1, verdict_kappa=0.8 if self.calibrated else 0.1,
-                         tasks=(*CHEAP, *DEV, *TEST))
-
-    def critique(self, row: dict, trajectory: str | None) -> str:
-        self.critiques.append((row, trajectory))
-        if self.critique_error is not None:
-            raise self.critique_error
-        return "verdict: apt\n" + json.dumps(judge_core.stripped_record(row, trajectory or ""), sort_keys=True)
-
-
-@dataclass
-class PRRecorder:
-    pushes: list[tuple[str, str]] = field(default_factory=list)
-    creates: list[dict] = field(default_factory=list)
-    calls: list[str] = field(default_factory=list)
-
-    def push(self, sha: str, branch: str) -> None:
-        self.calls.append("push")
-        self.pushes.append((sha, branch))
-
-    def create_draft(self, *, base: str, head: str, title: str, body: str) -> dict:
-        self.calls.append("create")
-        self.creates.append({"draft": True, "base": base, "head": head, "title": title, "body": body})
-        return {"url": "https://example.invalid/pr/1", "head": head}
-
-
-@dataclass
 class World:
-    """One hermetic evolve environment: repo, store, panel, stub runner, stub build, stub judge."""
+    """One hermetic ``run_plan`` environment: repo, store, panel, stub runner, stub build."""
 
     tmp: Path
     monkeypatch: pytest.MonkeyPatch
     repo: Path
     seed_sha: str
     panel: panels.Panel
-    judge: StubJudge = field(default_factory=StubJudge)
-    pr: PRRecorder = field(default_factory=PRRecorder)
     baseline: dict[str, str] = field(default_factory=lambda: {task: "0" for task in (*CHEAP, *DEV, *TEST)})
     calls: list[tuple[str, str, int, str | None]] = field(default_factory=list)
     builds: list[str] = field(default_factory=list)
-    checks: list[Path] = field(default_factory=list)
-    check_output: tuple[bool, str] = (True, "just check: ok")
     cost: float = 0.1
     costs: dict[str, float] = field(default_factory=dict)
     sha_scale: dict[str, float] = field(default_factory=dict)
     env: str = "env-fingerprint-a"
-    spawned: list[dict] = field(default_factory=list)
     # How many more ``F`` cells crash before an ``F`` cell completes; each crash takes one.
     flaky: int = 0
 
@@ -243,10 +177,6 @@ class World:
 
     def runner_calls(self, mode: str | None = None) -> list[tuple[str, str, int, str | None]]:
         return [call for call in self.calls if mode is None or call[1] == mode]
-
-    def just_check(self, worktree: Path) -> tuple[bool, str]:
-        self.checks.append(worktree)
-        return self.check_output
 
     def outcome(self, task: str, mode: str, repetition: int, sha: str | None) -> str:
         if mode == "baseline":
@@ -300,27 +230,6 @@ class World:
         return run.CandidateBuild(git_sha=sha, binary_path=f"/fixture/bin/{sha[:12]}/tilth",
                                   binary_sha256=f"sha256-of-{sha}")
 
-    def spawn(self, argv, **kwargs):
-        """Default claude spawn: a reflection or proposer call that returns the parent unchanged."""
-        self.spawned.append({"argv": list(argv), **kwargs})
-        return subprocess.CompletedProcess(argv, 0, result_stream("no change", cost=0.01), "")
-
-
-def result_stream(text: str, *, cost: float | None = 0.01, events: list[dict] = ()) -> str:
-    init = {"type": "system", "subtype": "init", "apiKeySource": "none"}
-    lines = [json.dumps(event) for event in [init, *events]]
-    result = {"type": "result", "subtype": "success", "is_error": False, "result": text}
-    if cost is not None:
-        result["total_cost_usd"] = cost
-    return "\n".join([*lines, json.dumps(result)]) + "\n"
-
-
-def quota_stream() -> str:
-    return "\n".join([
-        json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}}),
-    ]) + "\n"
-
-
 def make_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: dict[str, str] | None = None) -> World:
     repo = tmp_path / "tilth"
     seed_sha = make_repo(repo, files)
@@ -329,9 +238,6 @@ def make_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: dict[str,
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-fixture-token")
-    # The fixture seed is not rustfmt-clean, so the default formatter would rewrite files the tests do not own.
-    monkeypatch.setattr(evolve_materialize, "format_tree", lambda root: True)
-    monkeypatch.setattr(evolve_proposer, "format_tree", lambda root: True)
     monkeypatch.setattr(run, "RESULTS_DIR", results)
     monkeypatch.setattr(run, "cli_version", lambda _runner, **_kwargs: CLI_VERSION)
     monkeypatch.setattr(run, "env_fingerprint", lambda _task: world.env)
@@ -339,7 +245,7 @@ def make_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: dict[str,
     monkeypatch.setattr(run, "_build_candidate", world.fake_build)
     monkeypatch.setattr(run, "_CANDIDATE_BUILDS", {})
     for task in (*CHEAP, *DEV, "dev_c", *TEST):
-        monkeypatch.setitem(run.TASKS, task, EvolveTask(name=task))
+        monkeypatch.setitem(run.TASKS, task, FixtureTask(name=task))
     monkeypatch.setitem(run.MODES, "tilth_forced", ModeConfig(
         name="tilth_forced", tools=[], mcp_config_path=run.MODES["tilth_forced"].mcp_config_path,
         description="candidate arm", binary_path="/fixture/bin/tilth"))
@@ -352,103 +258,3 @@ def make_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: dict[str,
     monkeypatch.setattr(panels, "load_panel", lambda path, **kwargs: world.panel)
     (tmp_path / "panel.json").write_text("{}")
     return world
-
-
-def evolve_args(world: World, *extra: str, max_usd: str | None = "100", calls: str = "6",
-                strict: bool = False) -> list[str]:
-    """Evolve argv; tests run non-strict unless ``strict``, because their fake binaries cannot answer a hook."""
-    args = ([] if strict else ["--no-strict-file-tools"]) + ["--panel", str(world.tmp / "panel.json"), "--seed-sha", world.seed_sha, "--repo", str(world.repo),
-            "--max-metric-calls", calls, "--model", MODEL, "--run-id", "run1", "--cell-estimate-usd", "0.1",
-            "--reruns", "1", "--plateau", "5"]
-    if max_usd is not None:
-        args += ["--max-usd", max_usd]
-    return [*args, *extra]
-
-
-def scripted_engine(candidates: list[dict] = (), *, propose: list[list[str]] = ()):
-    """A stand-in for ``engine.optimize_anything``.
-
-    It evaluates the seed on the dataset, calls the registered proposer once per
-    entry of ``propose`` with a reflective dataset built from the seed's side info
-    the way gepa builds one, then evaluates each scripted candidate. It checks the
-    registered stop callbacks before every step, as gepa does.
-    """
-    seen: dict = {"side_infos": [], "proposals": [], "scores": []}
-
-    def optimize_anything(seed_candidate, *, evaluator, dataset, config, **kwargs):
-        seen.update(seed=seed_candidate, evaluator=evaluator, dataset=dataset, config=config, kwargs=kwargs)
-        stoppers = list(config.stop_callbacks or [])
-
-        def stopped() -> bool:
-            return any(stop(None) for stop in stoppers)
-
-        seed_infos = []
-        for example in dataset:
-            if stopped():
-                return None
-            score, info = evaluator(seed_candidate, example=example)
-            seen["scores"].append(score)
-            seed_infos.append(info)
-            seen["side_infos"].append(info)
-        for components in propose:
-            if stopped():
-                return None
-            reflective = {name: [dict(info) for info in seed_infos] for name in components}
-            seen["proposals"].append(config.reflection.custom_candidate_proposer(
-                seed_candidate, reflective, list(components)))
-        for candidate in candidates:
-            for example in dataset:
-                if stopped():
-                    return None
-                score, info = evaluator(candidate, example=example)
-                seen["scores"].append(score)
-                seen["side_infos"].append(info)
-        return None
-
-    return optimize_anything, seen
-
-
-def copy_tilth(tmp_path: Path) -> tuple[Path, str]:
-    """A clone of this checkout's HEAD: the real tilth tree as a seed."""
-    target = tmp_path / "tilth-real"
-    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(REPO_ROOT), str(target)], check=True,
-                   capture_output=True)
-    sha = git("rev-parse", "HEAD", cwd=target).strip()
-    return target, sha
-
-
-def with_last_line(text: str, line: str) -> str:
-    """``text`` with its last line replaced, so an edit to the real prompt stays under its 2048-byte cap."""
-    return text.rsplit("\n", 1)[0] + "\n" + line
-
-
-def cargo_available() -> bool:
-    return shutil.which("cargo") is not None
-
-
-def deps(world: World, **overrides: object) -> dict:
-    return {"judge_factory": lambda _ledger, _floor: world.judge, "pr_client": world.pr, "just_check": world.just_check, "spawn": world.spawn,
-            **overrides}
-
-
-def build(world: World, *extra: str, max_usd: str | None = "100", calls: str = "6", strict: bool = False,
-          **overrides: object):
-    from evolve import cli
-    evo = cli.build(evolve_args(world, *extra, max_usd=max_usd, calls=calls, strict=strict),
-                    **deps(world, **overrides))
-    # Tests that drive the loop without buy_baselines get the cost the fake baseline cells would freeze.
-    if not isinstance(evo, int):
-        evo.base_cost = {task: world.costs.get(task, world.cost) for task in (*CHEAP, *DEV, *TEST)}
-    return evo
-
-
-def main(world: World, *extra: str, max_usd: str | None = "100", calls: str = "6", strict: bool = False,
-         **overrides: object) -> int:
-    from evolve import cli
-    return cli.main(evolve_args(world, *extra, max_usd=max_usd, calls=calls, strict=strict),
-                    **deps(world, **overrides))
-
-
-def log_text(world: World, run_id: str = "run1") -> str:
-    path = run.RESULTS_DIR / "evolve" / run_id / "log.txt"
-    return path.read_text() if path.exists() else ""

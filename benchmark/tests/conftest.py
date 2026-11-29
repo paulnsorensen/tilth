@@ -137,7 +137,7 @@ def hermetic_codex_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def hooks_without_capture(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with hook calls that do not use ``--allow-capture``; an evolve run turns it on."""
+    """Start each test with hook calls that do not use ``--allow-capture``; a test of that flag turns it on."""
     monkeypatch.setattr(run, "_hook_capture", False)
 
 
@@ -164,25 +164,6 @@ def hermetic_claude_auth(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
         lambda argv, **kwargs: subprocess.CompletedProcess(
             argv, 0, '{"authMethod": "oauth_token", "apiProvider": "firstParty"}', ""),
     )
-
-
-class OfflineLogClient:
-    """The default benchmark log client in tests: it refuses the first remote step, so no test fetches, pushes, or
-    opens a PR. A test that publishes passes its own client against a local bare ``origin``."""
-
-    def __init__(self, *_args, **_kwargs) -> None:
-        pass
-
-    def fetch(self, branch: str) -> str:
-        raise OSError("tests reach no remote")
-
-
-@pytest.fixture(autouse=True)
-def hermetic_benchmark_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An evolve run in a test publishes through ``OfflineLogClient`` unless the test passes a client."""
-    from evolve import logpr
-
-    monkeypatch.setattr(logpr, "GitHubLogClient", OfflineLogClient)
 
 
 def _committed_log_hashes() -> dict[str, str]:

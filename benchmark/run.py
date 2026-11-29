@@ -251,7 +251,7 @@ def claude_auth_targets(cells, *, bare: bool) -> list[auth.AuthTarget]:
 
 @functools.cache
 def _isolated_config_dir() -> str:
-    """One empty CLAUDE_CONFIG_DIR per process for the evolve and judge preflight, removed at exit."""
+    """One empty CLAUDE_CONFIG_DIR per process for the judge preflight, removed at exit."""
     path = tempfile.mkdtemp(prefix="tilth-auth-")
     atexit.register(shutil.rmtree, path, ignore_errors=True)
     return path
@@ -259,7 +259,7 @@ def _isolated_config_dir() -> str:
 
 @contextmanager
 def isolated_claude_config(env: dict[str, str], prefix: str):
-    """Point ``env`` at an empty temp CLAUDE_CONFIG_DIR for one evolve or judge call when it uses the token.
+    """Point ``env`` at an empty temp CLAUDE_CONFIG_DIR for one judge call when it uses the token.
 
     A ``/login`` session keeps its credentials in the host config dir, so without the token the call keeps
     the host dir. ``--setting-sources ""`` and ``--strict-mcp-config`` still keep its settings and MCP
@@ -274,7 +274,7 @@ def isolated_claude_config(env: dict[str, str], prefix: str):
 
 
 def isolated_call_target() -> auth.AuthTarget:
-    """The auth target of an evolve or judge call: temp cwd, no settings sources, and a temp
+    """The auth target of a judge call: temp cwd, no settings sources, and a temp
     CLAUDE_CONFIG_DIR under the token (see ``isolated_claude_config``)."""
     env = dict(build_runner_env("claude", tilth_bin=None))
     if env.get(auth.OAUTH_TOKEN_KEY):
@@ -2509,7 +2509,7 @@ def _read_stream(stream_log_path: Path) -> str:
         return ""
 
 
-# --- The evolve loop's cell path (benchmark/evolve) ---
+# --- The library cell path: run_plan schedules cells for a panel and a candidate build ---
 
 
 class CellSpec(NamedTuple):
@@ -3325,7 +3325,7 @@ Examples:
     parser.add_argument(
         "--allow-capture", action="store_true",
         help="Run every Bash hook with `tilth hook --allow-capture`, so a command can write its own output to a "
-             "file (an evolve run does this by default); every hooked cell key then changes",
+             "file; every hooked cell key then changes",
     )
     parser.add_argument(
         "--reps",

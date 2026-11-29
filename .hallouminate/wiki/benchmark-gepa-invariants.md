@@ -1,5 +1,7 @@
 # Benchmark GEPA loop invariants and guards
 
+> **Retired (2026-11-29).** The repository no longer has the GEPA evolve loop. This page is a dated record. Its `benchmark/evolve/` citations point at the last tree with the loop, commit `742b612d`. The guards on the shared harness (run keys, the spend ledger, the result store, the judge) still apply. The gate that replaces evolve rounds is in [Powered comparison plan](powered-comparison-plan.md).
+
 The benchmark GEPA overhaul adds a result store, native external tasks, a locked panel, a calibrated judge, and a GEPA evolution loop under `benchmark/`.
 This page lists the invariants and guards a future change must keep. Code citations match the layer 6 head of PR #319, after the PR #318 cure.
 Spec citations point at commit `9e84659`, the head of closed PR #312. Fetch it with `git fetch origin refs/pull/312/head`.

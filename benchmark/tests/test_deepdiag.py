@@ -1,4 +1,4 @@
-'''Tests for deep diagnosis: one Codex run per parent, fed neutral dev-only copies, answering scrubbed causes.
+'''Tests for deep diagnosis: one Codex run per tilth build, fed neutral dev-only copies, answering scrubbed causes.
 
 No test calls codex: the runner is a stub that writes the answer file named in its argv.
 '''
@@ -14,11 +14,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import deepdiag
 import run
-from evolve import candidate as candidates
-from evolve import deepdiag, diagnosis, loop
-from evolve_support import DEV, TEST, build, seed_candidate
-from test_evolve import world  # noqa: F401  (world is a fixture)
 
 CAUSE = {'cause': 'extra read after search', 'evidence': 'task 0 turn 4', 'component_hint': 'src_patch',
          'suggested_change': 'return the body in the search hit', 'expected_calls_saved': 1.5}
@@ -285,69 +282,6 @@ def test_the_wall_time_is_logged_per_run(tmp_path) -> None:
     assert any('wall 12.5s' in line for line in logs)
 
 
-# --- wiring ---
-
-
-def parent_with_rows(evo, rows: list[dict]) -> dict:
-    parent = seed_candidate()
-    cid = candidates.content_id(parent)
-    evo.results[cid] = loop.Cascade(cid, 1, parent, rows=rows)
-    return parent
-
-
-def rows_for(*tasks: str) -> list[dict]:
-    return [{'task': task, 'repetition': 0, 'contaminated': False, 'correct': True, 'total_cost_usd': 0.1,
-             'api_calls': 4} for task in tasks]
-
-
-def test_deep_diagnosis_is_off_by_default(world) -> None:  # noqa: F811
-    evo = build(world)
-
-    assert evo.deep is None
-    assert (evo.settings.deep_diagnosis_model, evo.settings.deep_diagnosis_effort) == ('gpt-6-astra', 'xhigh')
-    assert (evo.settings.deep_diagnosis_max, evo.settings.deep_diagnosis_timeout) == (10, 1800)
-    assert not any('deep_diagnosis' in str(record) for record in evo._extra_records(seed_candidate()))
-
-
-def test_the_flag_adds_one_record_for_the_parent_from_dev_rows_only(world) -> None:  # noqa: F811
-    stub = Stub()
-    evo = build(world, '--deep-diagnosis', '--deep-diagnosis-model', 'm-2', deep_runner=stub)
-    evo.dev_baseline_rows = rows_for(DEV[0])
-    parent = parent_with_rows(evo, rows_for(DEV[0], TEST[0]))
-
-    first = evo._extra_records(parent)
-    again = evo._extra_records(parent)
-
-    assert [r for r in first if 'deep_diagnosis' in r] == [{'deep_diagnosis': [CAUSE]}]
-    assert first == again
-    assert len(stub.calls) == 1
-    assert stub.calls[0][0][3] == 'm-2'
-    scratch = Path(stub.calls[0][0][stub.calls[0][0].index('-C') + 1])
-    assert TEST[0] not in (scratch / 'summary.json').read_text()
-    assert json.loads((scratch / 'summary.json').read_text())
-    assert not scratch.is_relative_to(evo.run_dir), 'the -C path must not sit under the run dir'
-    assert not any(term and term in str(scratch) for term in evo._forbidden_terms()), scratch
-
-
-def test_a_parent_without_dev_rows_skips_the_run_and_says_so(world) -> None:  # noqa: F811
-    stub = Stub()
-    evo = build(world, '--deep-diagnosis', deep_runner=stub)
-    parent = parent_with_rows(evo, [])
-
-    assert not any('deep_diagnosis' in r for r in evo._extra_records(parent))
-    assert stub.calls == []
-
-
-def test_no_dev_baseline_rows_skips_the_run_and_says_so(world) -> None:  # noqa: F811
-    stub = Stub()
-    evo = build(world, '--deep-diagnosis', deep_runner=stub)
-    evo.dev_baseline_rows = None
-    parent = parent_with_rows(evo, rows_for(DEV[0]))
-
-    assert not any('deep_diagnosis' in r for r in evo._extra_records(parent))
-    assert stub.calls == []
-
-
 def test_a_scratch_dir_that_cannot_be_made_costs_only_the_record(tmp_path) -> None:
     (tmp_path / 'deep').write_text('a file where the scratch root should be')
     logs: list[str] = []
@@ -356,12 +290,3 @@ def test_a_scratch_dir_that_cannot_be_made_costs_only_the_record(tmp_path) -> No
     assert make(tmp_path, stub, logs).records('d' * 64, [row('dev_a')], [row('dev_a')]) == []
     assert stub.calls == []
     assert any('continuing without it' in line for line in logs), logs
-
-def test_the_note_tells_the_model_about_the_deep_record() -> None:
-    assert 'deep_diagnosis' in diagnosis.DIAGNOSIS_NOTE
-
-
-@pytest.mark.parametrize('flag, value', [('--deep-diagnosis-max', '-1'), ('--deep-diagnosis-timeout', '0')])
-def test_build_refuses_out_of_range_deep_options(world, flag, value, capsys) -> None:  # noqa: F811
-    assert build(world, '--deep-diagnosis', flag, value) == 2
-    assert flag.lstrip('-') in capsys.readouterr().err
