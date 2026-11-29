@@ -1,5 +1,7 @@
 # Diff: symbol output order is not deterministic
 
+> **Retired code.** The fork removed `tilth diff` and `src/diff/` (see the fork law in `CLAUDE.md`). Read this page as history. Do not fix the code that it names. An upstream sync can bring the code back, and then the page applies again.
+
 **Open bug.** Two `diff()` calls over the same input, in the same process, can
 emit their symbol lines in different orders. If you write a diff test that
 compares formatted output as one string and it flakes, this is why — the test

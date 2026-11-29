@@ -1,5 +1,7 @@
 # Diff: git ref resolution and exit-code handling
 
+> **Retired code.** The fork removed `tilth diff` and `src/diff/` (see the fork law in `CLAUDE.md`). Read this page as history. Do not fix the code that it names. An upstream sync can bring the code back, and then the page applies again.
+
 How `src/diff/` turns diff sources into git invocations, and the two traps that
 have already bitten once each. Discovered while reviewing PR #147
 (directory-prefix scoping); the fixes landed in commit `cce9f45`.
