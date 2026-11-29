@@ -1,87 +1,92 @@
 """Copy emitted hints through the real MCP request boundary."""
 import json
-from pathlib import Path
-import subprocess
-import tempfile
 import unittest
 
 import harness
 
+KINDS = ["fetch_callers", "fetch_callees", "fetch_siblings", "fetch_tests"]
+
 
 class Continuations(unittest.TestCase):
     def setUp(self):
-        harness.build_if_needed()
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cwd = Path(self.tmp.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
-        (self.cwd / "fixture.ts").write_text(
-            "import { leaf } from './helper';\n"
-            "export function root() { leaf(); }\n"
-            "function production_caller() { root(); }\n"
-            "function sibling() {}\n"
-        )
-        (self.cwd / "helper.ts").write_text("export function leaf() {}\n")
-        (self.cwd / "fixture.test.ts").write_text(
-            "import { root } from './fixture';\nfunction test_root() { root(); }\n"
-        )
-        (self.cwd / "other.ts").write_text(
-            "function root() {}\nfunction wrong_caller() { root(); }\n"
-        )
+        self.cwd = harness.git_fixture(self, {
+            "fixture.ts": (
+                "import { leaf } from './helper';\n"
+                "export function root() { leaf(); }\n"
+                "function production_caller() { root(); }\n"
+                "function sibling() {}\n"
+            ),
+            "helper.ts": "export function leaf() {}\n",
+            "fixture.test.ts": (
+                "import { root } from './fixture';\nfunction test_root() { root(); }\n"
+            ),
+            "other.ts": "function root() {}\nfunction wrong_caller() { root(); }\n",
+        })
 
     def run_entries(self, entries, budget=4000):
-        result = harness.run_mcp([], [
-            harness.initialize_request(1),
-            harness.tools_call_request(2, "tilth_search", {
-                "cwd": str(self.cwd), "queries": entries, "budget": budget,
-            }),
-        ]).response_by_id(2)
+        result = harness.search_call(self.cwd, entries, budget)
         self.assertFalse(harness.tool_is_error(result), result)
         return json.loads(harness.tool_result_text(result))
 
-    def test_every_kind_follows_a_result_target_and_preserves_scope(self):
+    def follow_hints(self):
         first = self.run_entries([{
             "query": "root", "glob": "{fixture.ts,fixture.test.ts,helper.ts}",
         }])
         self.assertNotIn("hints", first)
         target = first["results"][0]["target"]
-        kinds = ["fetch_callers", "fetch_callees", "fetch_siblings", "fetch_tests"]
-        hints = [{"kind": kind, "target": target} for kind in kinds]
+        return [{"kind": kind, "target": target} for kind in KINDS]
+
+    def follow_response(self, hints):
+        response = harness.search_call(self.cwd, [{"follow": hint} for hint in hints])
+        self.assertFalse(harness.tool_is_error(response), response)
+        return response
+
+    def test_every_kind_follows_a_result_target_and_preserves_scope(self):
+        hints = self.follow_hints()
         expected = ["production_caller", "leaf", "sibling", "test_root"]
-        requests = [harness.initialize_request(1)]
-        for req_id in range(2, 5):
-            requests.append(harness.tools_call_request(req_id, "tilth_search", {
-                "cwd": str(self.cwd), "queries": [{"follow": hint} for hint in hints],
-            }))
-        run = harness.run_mcp([], requests)
-        for req_id in range(2, 5):
+        text = harness.tool_result_text(self.follow_response(hints))
+        payload = json.loads(text)
+        self.assertNotIn("TIP:", text)
+        self.assertNotIn("hints", payload)
+        self.assertEqual(len(payload["results"]), 4)
+        for result, needle, hint in zip(payload["results"], expected, hints):
+            self.assertEqual(result["resolved_as"], hint["kind"])
+            echoed = {k: v for k, v in hint["target"].items() if k != "tag"}
+            self.assertEqual(
+                {k: v for k, v in result["target"].items() if k != "tag"}, echoed
+            )
+            self.assertEqual(result["status"], "ok")
+            # The duplicate preview payload is dropped for every follow
+            # kind; canonical arrays carry the identities (#238).
+            self.assertNotIn("preview", result)
+            items = result["items"]
+            self.assertEqual(result["total_found"], len(items))
+            identities = [
+                value
+                for item in items
+                for value in (item.get("name"), item.get("path"))
+                if value is not None
+            ]
+            self.assertIn(needle, identities)
+            self.assertNotIn("wrong_caller", identities)
+
+    def test_repeated_follow_batch_in_one_session_is_idempotent(self):
+        # Session state (seen lines, expansion dedup) must not change a
+        # stateless follow: the same batch sent three times in one server
+        # returns the same payload each time.
+        hints = self.follow_hints()
+        request = {"cwd": str(self.cwd), "queries": [{"follow": hint} for hint in hints]}
+        ids = range(2, 5)
+        run = harness.run_mcp([], [harness.initialize_request(1)] + [
+            harness.tools_call_request(req_id, "tilth_search", request) for req_id in ids
+        ])
+        texts = []
+        for req_id in ids:
             response = run.response_by_id(req_id)
             self.assertFalse(harness.tool_is_error(response), response)
-            text = harness.tool_result_text(response)
-            payload = json.loads(text)
-            self.assertNotIn("TIP:", text)
-            self.assertNotIn("hints", payload)
-            self.assertEqual(len(payload["results"]), 4)
-            for result, needle, hint in zip(payload["results"], expected, hints):
-                self.assertEqual(result["resolved_as"], hint["kind"])
-                echoed = {k: v for k, v in hint["target"].items() if k != "tag"}
-                self.assertEqual(
-                    {k: v for k, v in result["target"].items() if k != "tag"}, echoed
-                )
-                self.assertEqual(result["status"], "ok")
-                # The duplicate preview payload is dropped for every follow
-                # kind; canonical arrays carry the identities (#238).
-                self.assertNotIn("preview", result)
-                items = result["items"]
-                self.assertEqual(result["total_found"], len(items))
-                identities = [
-                    value
-                    for item in items
-                    for value in (item.get("name"), item.get("path"))
-                    if value is not None
-                ]
-                self.assertIn(needle, identities)
-                self.assertNotIn("wrong_caller", identities)
+            texts.append(harness.tool_result_text(response))
+        self.assertEqual(texts, [texts[0]] * len(texts))
+        self.assertEqual(len(json.loads(texts[0])["results"]), len(KINDS))
 
     def test_noncode_filename_searches_references(self):
         (self.cwd / "uv.lock").write_text("not a reference\n")
@@ -91,18 +96,23 @@ class Continuations(unittest.TestCase):
         self.assertIn("Use uv.lock to pin versions.", result["preview"])
         self.assertNotIn("not a reference", result["preview"])
 
-    def test_budget_and_legacy_selectors(self):
+    def test_legacy_selectors_are_rejected(self):
         for selector in ("kind", "expand", "context"):
-            entry = {"query": "root", selector: "symbol"}
-            response = harness.run_mcp([], [
-                harness.tools_call_request(1, "tilth_search", {
-                    "cwd": str(self.cwd), "queries": [entry],
-                }),
-            ]).response_by_id(1)
-            self.assertTrue(harness.tool_is_error(response), response)
+            with self.subTest(selector=selector):
+                response = harness.search_call(
+                    self.cwd, [{"query": "root", selector: "symbol"}]
+                )
+                self.assertTrue(harness.tool_is_error(response), response)
+                self.assertIn(
+                    "query entries accept only query and glob",
+                    harness.tool_result_text(response),
+                )
+
+    def test_budget_bounds_response(self):
         payload = self.run_entries([{"query": "^absent$"}], budget=100)
+        self.assertEqual(len(payload["results"]), 1)
         self.assertEqual(payload["results"][0]["status"], "no_match")
-        self.assertLessEqual((len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) + 3) // 4, 100)
+        self.assertLessEqual(harness.estimate_tokens(payload), 100)
 
 
 if __name__ == "__main__":
