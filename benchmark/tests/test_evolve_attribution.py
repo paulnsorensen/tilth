@@ -103,6 +103,7 @@ def test_whole_default_is_a_plain_unbatched_read(tmp_path) -> None:
     ("error: replace_text/rewrite needs a tag; retry", "tag_missing_or_stale"),
     ("error: Edit rejected for a.py: line 4 was never displayed under this tag", "never_displayed"),
     ("error: create_file target already exists: /x — use a tagged read", "create_file_exists"),
+    ("error: create_file target is a dangling symlink: /x — remove the link", "create_file_exists"),
     ("<tool_use_error>InputValidationError: tilth_write was called", "input_validation"),
     ("error: text to replace was not found; copy old verbatim", "text_not_found"),
     ("error: seaborn: Permission denied", "other"),

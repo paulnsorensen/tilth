@@ -216,7 +216,7 @@ fn error_block(path: &Path, e: &TilthError) -> String {
 fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<String, TilthError> {
     if section.ops.iter().any(|op| matches!(op, Op::Create { .. })) && section.tag.is_some() {
         return Err(TilthError::EditRejected(format!(
-            "create_file requires a tagless section for a new file: {} — use a tagged read with replace instead",
+            "create_file requires a tagless section for a new file: {} — drop the tag to create a new file, or use replace_text, rewrite, or replace to edit an existing one",
             crate::format::display_path(path)
         )));
     }
@@ -699,6 +699,13 @@ fn own_file_unchanged(session: &Session, path: &Path) -> bool {
 }
 
 fn create_target_exists_error(path: &Path) -> TilthError {
+    // A dangling link cannot be read, so tagged recovery ops fail on it.
+    if path.is_symlink() && !path.exists() {
+        return TilthError::EditRejected(format!(
+            "create_file target is a dangling symlink: {} — remove the link outside tilth_write, or choose another path",
+            crate::format::display_path(path)
+        ));
+    }
     TilthError::EditRejected(format!(
         "create_file target already exists: {} — tilth_read it, then edit it with replace_text, rewrite, or replace, or remove it first with delete_file",
         crate::format::display_path(path)
@@ -3278,7 +3285,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "## {}\nerror: create_file target already exists: {} — tilth_read it, then edit it with replace_text, rewrite, or replace, or remove it first with delete_file",
+                "## {}\nerror: create_file target is a dangling symlink: {} — remove the link outside tilth_write, or choose another path",
                 rel(&link),
                 rel(&link)
             )
@@ -3312,7 +3319,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "## {}\nerror: create_file requires a tagless section for a new file: {} — use a tagged read with replace instead",
+                "## {}\nerror: create_file requires a tagless section for a new file: {} — drop the tag to create a new file, or use replace_text, rewrite, or replace to edit an existing one",
                 rel(&p),
                 rel(&p)
             )

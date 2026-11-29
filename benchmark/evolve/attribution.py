@@ -37,7 +37,7 @@ MAX_DOMINANT = 5
 ERROR_CLASSES = (
     ("hook_denied", re.compile(r"^PreToolUse:\w+ hook error")),
     ("never_displayed", re.compile(r"never displayed|was not displayed")),
-    ("create_file_exists", re.compile(r"create_file (?:target already exists|requires a tagless)")),
+    ("create_file_exists", re.compile(r"create_file (?:target already exists|target is a dangling symlink|requires a tagless)")),
     ("text_not_found", re.compile(r"text to replace was not found|String to replace not found")),
     ("input_validation", re.compile(r"InputValidationError|could not be parsed|edits\[\d+\]")),
     ("tag_missing_or_stale", re.compile(r"needs a tag|requires the \[path#TAG\]|stale|drifted|fabricated")),
