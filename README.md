@@ -20,7 +20,6 @@ tilth is a Rust CLI and MCP server that gives coding agents tree-sitter outlines
 - [Shell guard hook](#shell-guard-hook)
 - [CLI](#cli)
 - [Benchmarks](#benchmarks)
-- [Benchmark log](#benchmark-log)
 - [Relationship to upstream](#relationship-to-upstream)
 - [Credits and license](#credits-and-license)
 
@@ -221,19 +220,6 @@ The fork compares tilth with Claude Code and its built-in tools. The method is i
 - **Earlier, smaller runs.** The stock-prompt A/B (2026-11-02, 18 tasks) and the retired evolve rounds (October to 2026-11-06, 8 test tasks) could not detect effects below about 10% to 20%. Their dated records stay in the wiki.
 
 Source: [.hallouminate/wiki/powered-comparison-plan.md](.hallouminate/wiki/powered-comparison-plan.md). The earlier runs are in [.hallouminate/wiki/benchmark-gepa-v3-evolve.md](.hallouminate/wiki/benchmark-gepa-v3-evolve.md), and the cost causes are in [.hallouminate/wiki/stock-ab-trajectory-diagnosis.md](.hallouminate/wiki/stock-ab-trajectory-diagnosis.md).
-
-## Benchmark log
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmark/log/evolve-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="benchmark/log/evolve.svg" />
-  <img alt="Evolve runs over time: score against the built-in-tools baseline" src="benchmark/log/evolve.svg" width="100%" />
-</picture>
-
-The chart shows the evolve runs from 2026-10-18 to 2026-11-06. Each run scored tilth candidates against the built-in-tools baseline.
-A score of 1.0 is cost-per-correct parity with the baseline. A score above 1.0 is cheaper per correct answer.
-Scores from different panels or models do not compare, so a divider separates the bands and no line joins them.
-The GEPA evolve loop is retired, so no new entries arrive. [benchmark/log/evolve.jsonl](benchmark/log/evolve.jsonl) is read-only history, and `python3 benchmark/evolve/benchlog.py redraw` redraws the chart from it.
 
 ## Relationship to upstream
 

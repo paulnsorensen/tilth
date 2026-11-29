@@ -61,7 +61,6 @@ docs/                  User docs: cli.md (CLI flags), hosts.md (`tilth install` 
 npm/                   Upstream's npm wrapper. The fork does not publish it; it stays for upstream syncs.
 npm-nightly/           The fork's published npm wrapper (@paulnsorensen/tilth-nightly): postinstall downloads the binary, run.js proxies to it.
 benchmark/             Evaluation harness (see Benchmarks section below).
-benchmark/log/         Committed evolve run log (evolve.jsonl) and its light/dark SVG charts. Read-only history: the GEPA evolve loop is retired.
 prompts/               MCP server instruction source (mcp.md), tool descriptions (tools/*.md), and the launcher preamble (preamble.md). Embedded into the binary at compile time; mcp.md is regenerated into AGENTS.md.
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/mcp.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
