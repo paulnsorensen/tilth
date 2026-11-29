@@ -120,6 +120,37 @@ def tool_is_error(response):
     return response["result"].get("isError", False)
 
 
+
+def estimate_tokens(payload):
+    """Mirror `crate::types::estimate_tokens` on the compact JSON of `payload`."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return (len(text.encode()) + 3) // 4
+
+
+def git_fixture(test, files):
+    """Make a git repository with `files` for one test and return its path.
+
+    `test.addCleanup` removes the directory after the test.
+    """
+    build_if_needed()
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    cwd = Path(tmp.name)
+    subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+    for name, text in files.items():
+        (cwd / name).write_text(text)
+    return cwd
+
+
+def search_call(cwd, entries, budget=4000):
+    """Send one `tilth_search` call after `initialize` and return its response."""
+    return run_mcp([], [
+        initialize_request(1),
+        tools_call_request(2, "tilth_search", {
+            "cwd": str(cwd), "queries": entries, "budget": budget,
+        }),
+    ]).response_by_id(2)
+
 class Server:
     """One `tilth --mcp` process: the server of one agent session.
 

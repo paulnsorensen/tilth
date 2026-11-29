@@ -1,8 +1,5 @@
 """Adversarial MCP boundary checks for stateless continuations."""
 import json
-from pathlib import Path
-import subprocess
-import tempfile
 import unittest
 
 import harness
@@ -10,29 +7,12 @@ import harness
 
 class ContinuationBoundary(unittest.TestCase):
     def setUp(self):
-        harness.build_if_needed()
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cwd = Path(self.tmp.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
-        (self.cwd / "fixture.ts").write_text(
-            "export function root() {}\n"
-            "function caller() { root(); }\n"
-        )
+        self.cwd = harness.git_fixture(self, {
+            "fixture.ts": "export function root() {}\nfunction caller() { root(); }\n",
+        })
 
     def call(self, entries, budget=4000):
-        run = harness.run_mcp(
-            [],
-            [
-                harness.initialize_request(1),
-                harness.tools_call_request(
-                    2,
-                    "tilth_search",
-                    {"cwd": str(self.cwd), "queries": entries, "budget": budget},
-                ),
-            ],
-        )
-        return run.response_by_id(2)
+        return harness.search_call(self.cwd, entries, budget)
 
     def payload(self, entries, budget=4000):
         response = self.call(entries, budget)
