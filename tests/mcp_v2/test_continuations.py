@@ -36,6 +36,11 @@ class Continuations(unittest.TestCase):
         target = first["results"][0]["target"]
         return [{"kind": kind, "target": target} for kind in KINDS]
 
+    def follow_response(self, hints):
+        response = harness.search_call(self.cwd, [{"follow": hint} for hint in hints])
+        self.assertFalse(harness.tool_is_error(response), response)
+        return response
+
     def test_every_kind_follows_a_result_target_and_preserves_scope(self):
         hints = self.follow_hints()
         expected = ["production_caller", "leaf", "sibling", "test_root"]
@@ -64,11 +69,6 @@ class Continuations(unittest.TestCase):
             ]
             self.assertIn(needle, identities)
             self.assertNotIn("wrong_caller", identities)
-
-    def follow_response(self, hints):
-        response = harness.search_call(self.cwd, [{"follow": hint} for hint in hints])
-        self.assertFalse(harness.tool_is_error(response), response)
-        return response
 
     def test_repeated_follow_batch_in_one_session_is_idempotent(self):
         # Session state (seen lines, expansion dedup) must not change a

@@ -120,7 +120,6 @@ def tool_is_error(response):
     return response["result"].get("isError", False)
 
 
-
 def estimate_tokens(payload):
     """Mirror `crate::types::estimate_tokens` on the compact JSON of `payload`."""
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -150,6 +149,7 @@ def search_call(cwd, entries, budget=4000):
             "cwd": str(cwd), "queries": entries, "budget": budget,
         }),
     ]).response_by_id(2)
+
 
 class Server:
     """One `tilth --mcp` process: the server of one agent session.
