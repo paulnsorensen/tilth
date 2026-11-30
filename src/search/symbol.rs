@@ -172,7 +172,7 @@ fn search_with_limits(
     );
 
     let (defs, defs_unreadable) = defs?;
-    let (usages, usages_unreadable) = usages?;
+    let (usages, usages_unreadable, secret_hidden) = usages?;
 
     // Deduplicate: remove usage matches that overlap with definition matches.
     // Linear scan — max ~30 defs from EARLY_QUIT_THRESHOLD, no allocation needed.
@@ -228,6 +228,7 @@ fn search_with_limits(
         usages: usage_count,
         files_unreadable: defs_unreadable.max(usages_unreadable),
         facet_totals: totals,
+        secret_hidden,
     })
 }
 
@@ -526,8 +527,9 @@ fn find_usages(
     scope: &Path,
     glob: Option<&str>,
     early_quit_threshold: usize,
-) -> Result<(Vec<Match>, usize), TilthError> {
+) -> Result<(Vec<Match>, usize, usize), TilthError> {
     let files_unreadable = AtomicUsize::new(0);
+    let secret_hidden = AtomicUsize::new(0);
 
     let matches = super::ordered_walk::walk_ordered(scope, glob, early_quit_threshold, |entry| {
         let Some((path, file_size, _)) = accept_walk_entry(Ok(entry)) else {
@@ -584,10 +586,18 @@ fn find_usages(
         if !search_ok && !crate::lang::detection::is_binary(&bytes) {
             files_unreadable.fetch_add(1, Ordering::Relaxed);
         }
+        if super::path_is_secret_file(path) {
+            secret_hidden.fetch_add(file_matches.len(), Ordering::Relaxed);
+            return Vec::new();
+        }
 
         file_matches
     })?;
-    Ok((matches, files_unreadable.load(Ordering::Relaxed)))
+    Ok((
+        matches,
+        files_unreadable.load(Ordering::Relaxed),
+        secret_hidden.load(Ordering::Relaxed),
+    ))
 }
 
 /// Markdown heading definition detector.

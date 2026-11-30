@@ -96,8 +96,19 @@ const WHOLE_FILE_MAX_LINES: u32 = 60;
 /// gained 2 more points for 32% more output.
 const CONSTRUCT_CONTEXT_MAX_LINES: u32 = 4;
 
-pub(crate) const SECRET_REDACTION_NOTICE: &str =
-    "\n-> contents redacted (secrets denylist) — use tilth_read only if .tilthignore allows explicit reads";
+pub(crate) const SECRET_REDACTION_NOTICE: &str = "\n-> contents redacted (secrets denylist)";
+
+/// The one summary line for matches that search left out because their file is
+/// on the secrets denylist. It names no file and no line.
+pub(crate) fn secret_hidden_note(hidden: usize) -> String {
+    format!("{hidden} matches in secret-denylisted files hidden")
+}
+
+fn push_secret_hidden_note(out: &mut String, hidden: usize) {
+    if hidden > 0 {
+        let _ = write!(out, "\n\n> {}", secret_hidden_note(hidden));
+    }
+}
 
 /// Shared junk-directory rule for the search walker and the deps-index
 /// reconcile walk. Every `SKIP_DIRS` name is skipped by name except a bare
@@ -465,6 +476,8 @@ pub fn search_multi_symbol_expanded(
                 result.files_unreadable,
                 format::EmptyHint::Symbol,
             );
+            let mut header = header;
+            push_secret_hidden_note(&mut header, result.secret_hidden);
             sections.push((header, Vec::new()));
             continue;
         }
@@ -498,6 +511,7 @@ pub fn search_multi_symbol_expanded(
                 "\n\n... and {omitted} more matches. Narrow with scope."
             );
         }
+        push_secret_hidden_note(&mut out, result.secret_hidden);
         sections.push((out, segments));
     }
 
@@ -1805,18 +1819,17 @@ fn format_search_result_seen(
 ) -> Result<(String, Vec<SeenEntry>), TilthError> {
     if result.matches.is_empty() {
         let (files_matched_glob, files_searched) = count_files_for_empty(&result.scope, glob);
-        return Ok((
-            format::search_empty_header(
-                &result.query,
-                &result.scope,
-                files_matched_glob,
-                files_searched,
-                result.total_found,
-                result.files_unreadable,
-                kind,
-            ),
-            Vec::new(),
-        ));
+        let mut out = format::search_empty_header(
+            &result.query,
+            &result.scope,
+            files_matched_glob,
+            files_searched,
+            result.total_found,
+            result.files_unreadable,
+            kind,
+        );
+        push_secret_hidden_note(&mut out, result.secret_hidden);
+        return Ok((out, Vec::new()));
     }
     let header = format::search_header(
         &result.query,
@@ -2044,6 +2057,7 @@ fn format_search_result_seen(
         .map(|(_, entry)| entry)
         .collect();
     out = fitted;
+    push_secret_hidden_note(&mut out, result.secret_hidden);
 
     let tokens = estimate_tokens(out.len() as u64);
     let token_str = format_token_count(tokens);
@@ -2950,8 +2964,12 @@ mod tests {
         .expect("search failed");
 
         assert!(
-            out.contains("credentials.json"),
-            "path should still be listed: {out}"
+            !out.contains("credentials.json"),
+            "secret path must not be listed: {out}"
+        );
+        assert!(
+            out.contains(&secret_hidden_note(1)),
+            "hidden matches must be summarized: {out}"
         );
         assert!(
             !out.contains("File overview: credentials.json"),
@@ -2963,71 +2981,57 @@ mod tests {
         );
     }
 
+    /// Issue #304 (follow-up to #63): content matches in a secret-denylisted
+    /// dotenv file never list its path, line numbers, or values on the CLI
+    /// routes, for any glob that reaches the file. One summary line says that
+    /// matches were hidden, without a read hint.
     #[test]
-    fn content_search_lists_secret_path_but_redacts_body() {
-        // Mirrors issue #63: a benign query (a version string) matches a line in
-        // a .env, and the result must not inline the file — so secrets on OTHER
-        // lines never reach the agent's context.
+    fn content_search_hides_secret_path_and_lines() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join(".env"),
             "VERSION=1.2.3\nAPI_KEY=supersecret_value_12345\nDB_PASS=hunter2\n",
         )
         .unwrap();
+        std::fs::write(tmp.path().join("main.rs"), "fn main() {}\n").unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
-        let out = search_content_expanded(
-            "VERSION",
-            tmp.path(),
-            &cache,
-            &session,
-            2,
-            None,
-            None,
-            false,
-            None,
-        )
-        .expect("search failed");
-
-        assert!(
-            out.contains(".env"),
-            "secret file path should still be listed as a hit: {out}"
-        );
-        assert!(
-            !out.contains("supersecret_value_12345"),
-            "a secret on an unsearched line must never leak: {out}"
-        );
-        assert!(
-            !out.contains("hunter2"),
-            "no line from the secret file may be inlined: {out}"
-        );
-        assert!(
-            out.contains("redacted"),
-            "output should explain the redaction: {out}"
-        );
-
-        // The strongest statement of the property: even when the query matches
-        // the secret line ITSELF, the value on that line is suppressed. (The
-        // header echoes the query `API_KEY` — that's the agent's own input, not
-        // a leak; the secret is the VALUE, which must not appear.)
-        let out2 = search_content_expanded(
-            "API_KEY",
-            tmp.path(),
-            &cache,
-            &session,
-            2,
-            None,
-            None,
-            false,
-            None,
-        )
-        .expect("search failed");
-        assert!(out2.contains(".env"), "path should still be listed: {out2}");
-        assert!(
-            !out2.contains("supersecret_value_12345"),
-            "the matched secret line's value must be redacted: {out2}"
-        );
+        let check = |route: &str, out: &str, reaches_file: bool| {
+            assert!(!out.contains(".env"), "{route}: path leaked: {out}");
+            assert!(!out.contains("supersecret"), "{route}: value leaked: {out}");
+            assert!(!out.contains("hunter2"), "{route}: line inlined: {out}");
+            assert!(!out.contains(":2"), "{route}: line number leaked: {out}");
+            assert!(!out.contains("tilth_read"), "{route}: read hint: {out}");
+            assert_eq!(
+                out.contains("secret-denylisted"),
+                reaches_file,
+                "{route}: summary line: {out}"
+            );
+        };
+        for query in ["API_KEY", "VERSION", "API_KEY=", "/API_K.Y/"] {
+            for glob in [None, Some(".env"), Some("*.env"), Some("**/.env*")] {
+                let route = format!("{query} glob={glob:?}");
+                let basic = crate::run(query, tmp.path(), None, None, glob, &cache)
+                    .expect("basic search failed");
+                check(&format!("basic {route}"), &basic, true);
+                let expanded = crate::run_expanded(
+                    query,
+                    tmp.path(),
+                    None,
+                    None,
+                    false,
+                    2,
+                    glob,
+                    &cache,
+                    false,
+                )
+                .expect("expanded search failed");
+                // The expanded route searches `/API_K.Y/` as a literal symbol,
+                // which matches no file, so it has nothing to hide.
+                let reaches_file = !query.starts_with('/');
+                check(&format!("expanded {route}"), &expanded, reaches_file);
+            }
+        }
     }
 
     #[test]
@@ -4031,8 +4035,7 @@ mod tests {
             "secret path should still be listed: {out:?}"
         );
         assert!(
-            out.trim_end()
-                .ends_with(".tilthignore allows explicit reads"),
+            out.trim_end().ends_with(SECRET_REDACTION_NOTICE.trim()),
             "nothing (no outline) may follow the redaction notice: {out:?}"
         );
         assert!(

@@ -92,15 +92,16 @@ pub fn is_minified_by_content(buf: &[u8]) -> bool {
     newlines < 2
 }
 
-/// Built-in secrets denylist, matched against a file's basename. Search may
-/// still list a matching path as a hit, but the result formatter never inlines
-/// the file's contents (matched lines, outline, or expanded body) — the agent
-/// must `tilth_read` it deliberately. This is defense-in-depth on top of the
-/// repo-author `.tilthignore` knob: it protects `.env`/key material even when a
-/// repo has no `.tilthignore`.
+/// Built-in secrets denylist, matched against a file's basename. Content and
+/// usage search leave a matching file out of the results and report only a
+/// count of hidden matches, with no path or line number. Where a formatter
+/// still lists a matching file (a symbol definition), it never inlines the
+/// file's contents (matched lines, outline, or expanded body). This is
+/// defense-in-depth on top of the repo-author `.tilthignore` knob: it protects
+/// `.env`/key material even when a repo has no `.tilthignore`.
 ///
-/// Conservative by design: false positives only cost an inline preview (the
-/// path is still findable and readable), so the bias is toward redacting
+/// Conservative by design: false positives only cost search hits (the path is
+/// still readable by an explicit path), so the bias is toward redacting
 /// anything that commonly holds credentials.
 pub fn is_secret_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();

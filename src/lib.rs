@@ -401,7 +401,7 @@ fn single_query_search(
     }
 
     let content_result = search::search_content_raw(text, scope, glob)?;
-    if content_result.total_found > 0 {
+    if content_result.total_found > 0 || content_result.secret_hidden > 0 {
         return search::format_raw_result(&content_result, cache);
     }
 
@@ -444,7 +444,8 @@ fn multi_word_concept_search(
     cache: &cache::OutlineCache,
     glob: Option<&str>,
 ) -> Result<String, error::TilthError> {
-    // Try exact phrase match first
+    // Try exact phrase match first. Hidden secret-file hits alone do not stop
+    // here: the relaxed pass below matches them too and reports their count.
     let mut content_result = search::search_content_raw(text, scope, glob)?;
     content_result.query = text.to_string();
     if content_result.total_found > 0 {
@@ -472,7 +473,7 @@ fn multi_word_concept_search(
 
     let mut relaxed_result = search::search_regex_raw(&relaxed, scope, glob)?;
     relaxed_result.query = text.to_string();
-    if relaxed_result.total_found > 0 {
+    if relaxed_result.total_found > 0 || relaxed_result.secret_hidden > 0 {
         return search::format_raw_result(&relaxed_result, cache);
     }
 
@@ -531,6 +532,29 @@ mod fuzzy_search_tests {
         assert!(
             matches!(err, error::TilthError::NotFound { .. }),
             "expected NotFound, got: {err:?}"
+        );
+    }
+
+    /// A phrase whose exact hits are all in secret files still runs the
+    /// relaxed pass, so visible files with the words in another order appear.
+    #[test]
+    fn hidden_exact_phrase_hits_do_not_block_relaxed_results() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".env"), "database timeout=5\n").unwrap();
+        std::fs::write(
+            dir.path().join("config.rs"),
+            "// database connection timeout\n",
+        )
+        .unwrap();
+
+        let cache = cache::OutlineCache::new();
+        let out = multi_word_concept_search("database timeout", dir.path(), &cache, None)
+            .expect("relaxed pass must find config.rs");
+        assert!(out.contains("config.rs"), "visible hit missing: {out}");
+        assert!(!out.contains(".env"), "secret path leaked: {out}");
+        assert!(
+            out.contains(&search::secret_hidden_note(1)),
+            "hidden hit must still be summarized: {out}"
         );
     }
 }

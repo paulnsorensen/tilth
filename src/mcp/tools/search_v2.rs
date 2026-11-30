@@ -1260,7 +1260,7 @@ fn content_route(
         "miss"
     });
     let mut result = raw_result(query, route, &content_result);
-    if content_result.total_found > 0 {
+    if content_result.total_found > 0 || content_result.secret_hidden > 0 {
         set_preview(
             &mut result,
             crate::search::format_raw_result_deferred(&content_result, cache, session, budget)?,
@@ -2487,6 +2487,43 @@ mod tests {
                 "{query}: {response}"
             );
             assert!(!response.to_string().contains("hunter2"), "{response}");
+        }
+    }
+
+    /// Issue #304: matches in a secret-denylisted dotenv file never surface its
+    /// path, line numbers, or values on the MCP route, for any glob that
+    /// reaches the file. One summary line reports that matches were hidden.
+    #[test]
+    fn dotenv_matches_never_list_path_or_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "VERSION=1.2.3\nAPI_KEY=supersecret_value_12345\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("main.rs"), "fn main() {}\n").unwrap();
+        for query in ["API_KEY", "API_KEY=", "/API_K.Y/"] {
+            for glob in [None, Some(".env"), Some("*.env"), Some("**/.env*")] {
+                let mut entry = json!({"query": query});
+                if let Some(glob) = glob {
+                    entry["glob"] = json!(glob);
+                }
+                let response = call(&json!({"cwd": tmp.path(), "queries": [entry]})).unwrap();
+                let mut text = response.to_string();
+                if let Some(glob) = glob {
+                    text = text.replace(&format!("\"glob\":\"{glob}\""), "");
+                }
+                let context = format!("{query} glob={glob:?}: {response}");
+                assert!(!text.contains(".env"), "path leaked: {context}");
+                assert!(!text.contains("supersecret"), "value leaked: {context}");
+                assert!(!text.contains("\"line\""), "line leaked: {context}");
+                assert!(!text.contains(":2"), "line number leaked: {context}");
+                assert!(!text.contains("tilth_read"), "read hint: {context}");
+                assert!(
+                    text.contains("secret-denylisted"),
+                    "summary line missing: {context}"
+                );
+            }
         }
     }
 
