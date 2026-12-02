@@ -168,6 +168,12 @@ pub(in crate::mcp) fn tool_definitions() -> Vec<Value> {
             }
         }
     }));
+    // Claude Code defers MCP tool schemas behind its tool search. This key
+    // tells it to load each tilth schema up front, so a first call does not
+    // fail. Other hosts ignore `_meta`; `tilth install` covers them.
+    for tool in &mut tools {
+        tool["_meta"] = serde_json::json!({ "anthropic/alwaysLoad": true });
+    }
     tools
 }
 

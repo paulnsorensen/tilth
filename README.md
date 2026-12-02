@@ -105,6 +105,15 @@ tools: Bash, Read, ToolSearch, mcp__tilth
 
 For headless runs, use `claude --disallowedTools "Grep,Glob"`.
 
+The server asks Claude Code to load the tilth tools up front (see below). The subagent then needs `ToolSearch` only for other deferred servers.
+
+### Deferred tool loading
+
+Many hosts defer MCP tool schemas behind a tool search. A call to tilth before its schema loads fails; in Claude Code, the error is `InputValidationError`.
+Each tilth tool in `tools/list` carries `"_meta": {"anthropic/alwaysLoad": true}`, which Claude Code v2.1.285 and later honor.
+For `codex`, `copilot-cli`, `antigravity`, and `pi`, `tilth install` writes the host's up-front setting into the tilth entry and keeps any value you set.
+[docs/hosts.md](docs/hosts.md#deferred-tool-loading) lists each key and how to opt out.
+
 ## Launcher and preamble
 
 `tilth claude` and `tilth codex` start the harness with the tilth preamble as its system prompt. The preamble is [prompts/preamble.md](prompts/preamble.md).

@@ -94,12 +94,7 @@ pub fn run(host: &str) -> Result<(), String> {
             .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
 
-    match host_info.format {
-        ConfigFormat::Json { .. } | ConfigFormat::JsonLocal { .. } => {
-            write_json_config(&host_info)?;
-        }
-        ConfigFormat::Toml => write_toml_config(&host_info)?,
-    }
+    write_config(&host_info, host)?;
 
     if host == "claude-code" {
         if let Some(msg) =
@@ -755,7 +750,17 @@ fn follow_dangling_link(path: &std::path::Path) -> PathBuf {
     current
 }
 
-fn write_json_config(host_info: &HostInfo) -> Result<(), String> {
+/// Writes the tilth entry into the host's config file, in the host's format.
+fn write_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
+    match host_info.format {
+        ConfigFormat::Json { .. } | ConfigFormat::JsonLocal { .. } => {
+            write_json_config(host_info, host)
+        }
+        ConfigFormat::Toml => write_toml_config(host_info),
+    }
+}
+
+fn write_json_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
     let servers_key = match host_info.format {
         ConfigFormat::Json { servers_key } | ConfigFormat::JsonLocal { servers_key } => servers_key,
         ConfigFormat::Toml => unreachable!("write_json_config called for TOML host"),
@@ -770,16 +775,84 @@ fn write_json_config(host_info: &HostInfo) -> Result<(), String> {
         json!({})
     };
 
-    upsert_json_server(
+    let entry = upsert_json_server(
         &mut config,
         servers_key,
         tilth_server_entry(&host_info.format),
     )?;
+    if let Some(defaults) = eager_loading_defaults(host, entry) {
+        fill_missing(entry, &defaults);
+    }
 
     let out =
         serde_json::to_string_pretty(&config).expect("serde_json::Value is always serializable");
     atomic_write(&host_info.path, &out)?;
     Ok(())
+}
+
+/// The host settings that load tilth's tool schemas up front instead of behind
+/// the host's tool search. `None` when the host has no such key or `entry`
+/// already sets the user's own choice. The per-tool maps come from the server's
+/// tool registry, so a new tool gets the setting on the next install.
+/// Claude Code needs no key: the server sends `_meta["anthropic/alwaysLoad"]`.
+fn eager_loading_defaults(host: &str, entry: &Value) -> Option<Value> {
+    let per_tool = |setting: Value| {
+        crate::mcp::tool_names()
+            .into_iter()
+            .map(|name| (name, setting.clone()))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    match host {
+        "copilot-cli" => Some(json!({ "deferTools": "never" })),
+        "antigravity" => Some(json!({ "tools": per_tool(json!({ "eager": true })) })),
+        // A server-wide `exposure` is the user's choice; a per-tool key would override it.
+        "pi" if entry.get("exposure").is_none() => {
+            let mut defaults = per_tool(json!("direct"));
+            if let Some(rules) = entry["toolExposure"].as_object() {
+                defaults.retain(|name, _| !rules.keys().any(|rule| pi_tool_matches(rule, name)));
+            }
+            Some(json!({ "toolExposure": defaults }))
+        }
+        _ => None,
+    }
+}
+
+/// Pi matches the whole tool name. Only `*` is a wildcard.
+fn pi_tool_matches(pattern: &str, name: &str) -> bool {
+    let Some((prefix, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let mut parts = tail.split('*');
+    let suffix = parts.next_back().unwrap_or_default();
+    let Some(mut rest) = name
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    for part in parts {
+        let Some((_, remaining)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = remaining;
+    }
+    true
+}
+
+/// Adds each key of `defaults` that `target` lacks, recursing into objects on
+/// both sides. A value already in `target` always wins.
+fn fill_missing(target: &mut Value, defaults: &Value) {
+    let (Value::Object(target), Value::Object(defaults)) = (target, defaults) else {
+        return;
+    };
+    for (key, default) in defaults {
+        match target.get_mut(key) {
+            Some(existing) => fill_missing(existing, default),
+            None => {
+                target.insert(key.clone(), default.clone());
+            }
+        }
+    }
 }
 
 /// Builds the `[mcp_servers.tilth]` TOML table for the given command/args.
@@ -816,13 +889,41 @@ fn insert_tilth_table(root: &mut toml_edit::Table, table: toml_edit::Table) -> R
     Ok(())
 }
 
-/// Inserts/replaces the `[mcp_servers.tilth]` table in a parsed TOML document,
-/// preserving every other table, key, and comment via `toml_edit`'s
+/// Sets `command` and `args` in `[mcp_servers.tilth]` and keeps every other
+/// key of an existing local table, so a user's `env` or opt-out survives a
+/// reinstall. A remote table (one with `url`) is replaced whole, because Codex
+/// rejects `url` next to `command`.
+/// Adds `omit_tools_from = ["deferred"]` when the table lacks the key, so Codex
+/// loads tilth's tools up front. Codex ignores unknown server keys: 0.166.0
+/// loads a config with an unknown key, and the 0.30.0 and 0.100.0 server
+/// structs have no serde `deny_unknown_fields`. An older Codex that predates
+/// the key therefore still loads the config.
+/// Every other table, key, and comment stays via `toml_edit`'s
 /// format-preserving edit model.
 fn upsert_toml_tilth_table(doc: &mut toml_edit::DocumentMut) -> Result<(), String> {
     let (command, args) = tilth_command_and_args();
-    let table = build_tilth_toml_table(&command, &args);
-    insert_tilth_table(doc.as_table_mut(), table)
+    let root = doc.as_table_mut();
+    let local_tilth_table = root
+        .get("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like)
+        .and_then(|servers| servers.get("tilth"))
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|table| !table.contains_key("url"));
+    if !local_tilth_table {
+        insert_tilth_table(root, toml_edit::Table::new())?;
+    }
+    let table = root["mcp_servers"]["tilth"]
+        .as_table_like_mut()
+        .ok_or("mcp_servers.tilth is not a TOML table")?;
+    for (key, item) in build_tilth_toml_table(&command, &args) {
+        table.insert(&key, item);
+    }
+    if !table.contains_key("omit_tools_from") {
+        let mut surfaces = toml_edit::Array::new();
+        surfaces.push("deferred");
+        table.insert("omit_tools_from", toml_edit::value(surfaces));
+    }
+    Ok(())
 }
 
 /// Writes a `[mcp_servers.tilth]` section into a TOML config file, preserving
@@ -1128,18 +1229,45 @@ fn home_dir() -> Result<PathBuf, String> {
     home::home_dir().ok_or_else(|| "home directory not found ($HOME / $USERPROFILE)".into())
 }
 
-/// Merge a tilth server entry into a JSON config under the given servers key.
-/// Extracted for testability — used by `write_json_config` and unit tests.
-fn upsert_json_server(config: &mut Value, servers_key: &str, entry: Value) -> Result<(), String> {
-    config
+/// Merges the tilth server entry into a JSON config under the given servers key
+/// and returns the merged entry. Keys in `entry` (the launch command) replace
+/// the old values; every other key of an existing local tilth object stays, so
+/// a user's `env` or opt-out survives a reinstall. A remote entry is replaced
+/// whole, because its transport keys would conflict with the local command.
+fn upsert_json_server<'a>(
+    config: &'a mut Value,
+    servers_key: &str,
+    entry: Value,
+) -> Result<&'a mut Value, String> {
+    let slot = config
         .as_object_mut()
         .ok_or("config root is not a JSON object")?
         .entry(servers_key)
         .or_insert(json!({}))
         .as_object_mut()
         .ok_or_else(|| format!("{servers_key} is not a JSON object"))?
-        .insert("tilth".into(), entry);
-    Ok(())
+        .entry("tilth")
+        .or_insert(Value::Null);
+    match (&mut *slot, entry) {
+        (Value::Object(existing), Value::Object(launch)) if !is_remote_entry(existing) => {
+            existing.extend(launch);
+        }
+        (old, entry) => *old = entry,
+    }
+    Ok(slot)
+}
+
+/// True when a JSON server entry connects over HTTP: it has a URL key
+/// (`url`, Windsurf `serverUrl`, Gemini `httpUrl`) or a `type` other than a
+/// local process.
+fn is_remote_entry(entry: &serde_json::Map<String, Value>) -> bool {
+    ["url", "serverUrl", "httpUrl"]
+        .iter()
+        .any(|key| entry.contains_key(*key))
+        || entry
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| !matches!(kind, "stdio" | "local"))
 }
 
 /// Returns the VS Code globalStorage path for a given extension and settings filename.
@@ -1355,22 +1483,19 @@ mod tests {
     }
 
     #[test]
-    fn amp_overwrite_drops_stale_env_key() {
+    fn amp_reinstall_keeps_user_env_and_replaces_launch_command() {
         let mut config = json!({
             "amp.mcpServers": {
-                "tilth": {"command": "old", "args": ["--old"], "env": {"TILTH_MCP_CWD_HOOK_INJECTED": "1"}}
+                "tilth": {"command": "old", "args": ["--old"], "env": {"RUST_LOG": "debug"}}
             }
         });
         let entry = json!({"command": "tilth", "args": ["--mcp"]});
         upsert_json_server(&mut config, "amp.mcpServers", entry).unwrap();
 
-        // Asserting the whole entry, not just `env`'s absence: indexing a missing
-        // key yields `Value::Null`, whose `.get("env")` is also `None`, so an
-        // absence-only check would pass even if the upsert dropped `tilth` entirely.
         assert_eq!(
             config["amp.mcpServers"]["tilth"],
-            json!({"command": "tilth", "args": ["--mcp"]}),
-            "upsert must replace the whole entry, dropping the stale env key: {config:?}"
+            json!({"command": "tilth", "args": ["--mcp"], "env": {"RUST_LOG": "debug"}}),
+            "upsert must replace command and args and keep the user's env: {config:?}"
         );
     }
 
@@ -2114,6 +2239,354 @@ mod tests {
             install_hook(host, home.path()).unwrap();
             assert_eq!(first, fs::read(&path).unwrap(), "{host}");
             assert_eq!(tilth_count(&read_json(&path)), 1, "{host}");
+        }
+    }
+
+    /// Install `host`'s MCP entry into the config file at `path`.
+    fn install_mcp_at(host: &str, path: &Path) {
+        let info = HostInfo {
+            path: path.to_path_buf(),
+            ..resolve_host(host).unwrap()
+        };
+        write_config(&info, host).unwrap();
+    }
+
+    /// Seed `content`, install twice, and return the parsed tilth entry. Fails
+    /// unless the second install leaves the file byte-identical.
+    fn press_install_twice(host: &str, file: &str, content: &str) -> Value {
+        let home = tempfile::tempdir().unwrap();
+        let path = seed(home.path(), file, content);
+        install_mcp_at(host, &path);
+        let first = fs::read(&path).unwrap();
+        install_mcp_at(host, &path);
+        assert_eq!(
+            first,
+            fs::read(&path).unwrap(),
+            "{host}: reinstall changed bytes"
+        );
+        read_json(&path)["mcpServers"]["tilth"].clone()
+    }
+
+    fn per_tool(setting: &Value) -> Value {
+        crate::mcp::tool_names()
+            .into_iter()
+            .map(|name| (name, setting.clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    #[test]
+    fn press_eager_tool_maps_cover_every_registered_tool() {
+        let names = crate::mcp::tool_names();
+        assert_eq!(names.len(), 3, "{names:?}");
+        let tools = per_tool(&json!(true));
+        for name in &names {
+            assert_eq!(tools[name], json!(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn press_copilot_cli_writes_defer_tools_never_and_keeps_user_keys() {
+        let fresh = press_install_twice("copilot-cli", "mcp.json", "{}");
+        assert_eq!(fresh["deferTools"], json!("never"));
+
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "/old/tilth", "args": ["--old"],
+            "env": {"RUST_LOG": "debug"}, "tools": ["*"], "alwaysLoad": false}}}"#;
+        let merged = press_install_twice("copilot-cli", "mcp.json", seeded);
+        assert_eq!(merged["env"], json!({"RUST_LOG": "debug"}));
+        assert_eq!(merged["tools"], json!(["*"]));
+        assert_eq!(merged["alwaysLoad"], json!(false));
+        assert_eq!(merged["deferTools"], json!("never"));
+        assert_eq!(merged["args"], json!(["--mcp"]));
+        assert_ne!(merged["command"], json!("/old/tilth"));
+    }
+
+    #[test]
+    fn press_copilot_cli_keeps_a_user_defer_tools_value() {
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "deferTools": "auto"}}}"#;
+        let merged = press_install_twice("copilot-cli", "mcp.json", seeded);
+        assert_eq!(merged["deferTools"], json!("auto"));
+    }
+
+    #[test]
+    fn press_antigravity_marks_every_tool_eager_and_keeps_user_tool_settings() {
+        let fresh = press_install_twice("antigravity", "mcp_config.json", "{}");
+        assert_eq!(fresh["tools"], per_tool(&json!({"eager": true})));
+
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "disabledTools": ["tilth_write"],
+            "tools": {"tilth_read": {"background": "off"}, "tilth_search": {"eager": false}}}}}"#;
+        let merged = press_install_twice("antigravity", "mcp_config.json", seeded);
+        assert_eq!(merged["disabledTools"], json!(["tilth_write"]));
+        assert_eq!(
+            merged["tools"]["tilth_read"],
+            json!({"background": "off", "eager": true})
+        );
+        assert_eq!(merged["tools"]["tilth_search"], json!({"eager": false}));
+        assert_eq!(merged["tools"]["tilth_write"], json!({"eager": true}));
+    }
+
+    #[test]
+    fn press_pi_exposes_every_tool_directly_and_keeps_user_choices() {
+        let fresh = press_install_twice("pi", "mcp.json", "{}");
+        assert_eq!(fresh["toolExposure"], per_tool(&json!("direct")));
+
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "env": {"A": "1"},
+            "toolExposure": {"tilth_write": "hidden"}}}}"#;
+        let merged = press_install_twice("pi", "mcp.json", seeded);
+        assert_eq!(merged["env"], json!({"A": "1"}));
+        assert_eq!(merged["toolExposure"]["tilth_write"], json!("hidden"));
+        assert_eq!(merged["toolExposure"]["tilth_read"], json!("direct"));
+    }
+
+    #[test]
+    fn pi_reinstall_respects_star_patterns_without_treating_question_marks_as_wildcards() {
+        let seeded = r#"{"mcpServers":{"tilth":{"toolExposure":{
+            "tilth_*r*te":"hidden","tilth_????":"deferred"
+        }}}}"#;
+        let merged = press_install_twice("pi", "mcp.json", seeded);
+        assert_eq!(
+            merged["toolExposure"],
+            json!({"tilth_*r*te":"hidden","tilth_????":"deferred",
+                   "tilth_read":"direct","tilth_search":"direct"})
+        );
+    }
+
+    #[test]
+    fn press_remote_entry_is_replaced_whole_on_every_host() {
+        let remote = |entry: &str| format!(r#"{{"mcpServers":{{"tilth":{entry}}}}}"#);
+        let cases = [
+            ("pi", remote(r#"{"url":"https://e.invalid/mcp","enabled":true}"#)),
+            (
+                "claude-code",
+                remote(r#"{"type":"http","url":"https://e.invalid/mcp"}"#),
+            ),
+            ("cursor", remote(r#"{"url":"https://e.invalid/mcp"}"#)),
+            ("windsurf", remote(r#"{"serverUrl":"https://e.invalid/mcp"}"#)),
+            ("gemini", remote(r#"{"httpUrl":"https://e.invalid/mcp"}"#)),
+            (
+                "opencode",
+                r#"{"mcp":{"tilth":{"type":"remote","url":"https://e.invalid/mcp","headers":{"A":"b"}}}}"#
+                    .to_string(),
+            ),
+        ];
+        for (host, content) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let path = seed(home.path(), "config.json", &content);
+            install_mcp_at(host, &path);
+            let first = fs::read(&path).unwrap();
+            install_mcp_at(host, &path);
+            assert_eq!(
+                first,
+                fs::read(&path).unwrap(),
+                "{host}: reinstall changed bytes"
+            );
+            let key = if host == "opencode" {
+                "mcp"
+            } else {
+                "mcpServers"
+            };
+            let entry = read_json(&path)[key]["tilth"].clone();
+            for gone in ["url", "serverUrl", "httpUrl", "headers", "enabled"] {
+                assert!(entry.get(gone).is_none(), "{host}: {gone} kept: {entry}");
+            }
+            assert!(!entry["command"].is_null(), "{host}: {entry}");
+            assert!(
+                entry["type"].is_null() || entry["type"] == json!("local"),
+                "{host}: {entry}"
+            );
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let path = seed(
+            home.path(),
+            "config.toml",
+            "[mcp_servers.tilth]\nurl = \"https://e.invalid/mcp\"\nbearer_token_env_var = \"T\"\n",
+        );
+        install_mcp_at("codex", &path);
+        let first = fs::read_to_string(&path).unwrap();
+        install_mcp_at("codex", &path);
+        assert_eq!(
+            first,
+            fs::read_to_string(&path).unwrap(),
+            "codex: reinstall changed bytes"
+        );
+        let doc: toml::Value = toml::from_str(&first).unwrap();
+        let tilth = &doc["mcp_servers"]["tilth"];
+        assert!(tilth.get("url").is_none(), "{first}");
+        assert!(tilth.get("bearer_token_env_var").is_none(), "{first}");
+        assert!(tilth["command"].is_str(), "{first}");
+        assert_eq!(
+            tilth["omit_tools_from"],
+            toml::Value::from(vec!["deferred"])
+        );
+    }
+    #[test]
+    fn press_pi_leaves_a_user_server_exposure_alone() {
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "exposure": "deferred"}}}"#;
+        let merged = press_install_twice("pi", "mcp.json", seeded);
+        assert_eq!(merged["exposure"], json!("deferred"));
+        assert!(merged.get("toolExposure").is_none(), "{merged}");
+    }
+
+    #[test]
+    fn press_claude_code_writes_no_always_load_and_keeps_the_user_value() {
+        let fresh = press_install_twice("claude-code", ".claude.json", "{}");
+        assert_eq!(
+            fresh.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["command", "args"]
+        );
+
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "alwaysLoad": false}}}"#;
+        let merged = press_install_twice("claude-code", ".claude.json", seeded);
+        assert_eq!(merged["alwaysLoad"], json!(false));
+    }
+
+    #[test]
+    fn press_codex_writes_omit_tools_from_and_keeps_user_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let path = seed(
+            home.path(),
+            "config.toml",
+            "# mine\n[mcp_servers.tilth]\ncommand = \"/old/tilth\"\nargs = [\"--old\"]\nstartup_timeout_sec = 30\n\n[mcp_servers.tilth.env]\nRUST_LOG = \"debug\"\n",
+        );
+        install_mcp_at("codex", &path);
+        let first = fs::read_to_string(&path).unwrap();
+        install_mcp_at("codex", &path);
+        assert_eq!(
+            first,
+            fs::read_to_string(&path).unwrap(),
+            "reinstall changed bytes"
+        );
+
+        let doc: toml::Value = toml::from_str(&first).unwrap();
+        let tilth = &doc["mcp_servers"]["tilth"];
+        assert!(first.starts_with("# mine\n"), "{first}");
+        assert_eq!(tilth["startup_timeout_sec"].as_integer(), Some(30));
+        assert_eq!(tilth["env"]["RUST_LOG"].as_str(), Some("debug"));
+        assert_ne!(tilth["command"].as_str(), Some("/old/tilth"));
+        assert_eq!(tilth["args"], toml::Value::from(vec!["--mcp"]));
+        assert_eq!(
+            tilth["omit_tools_from"],
+            toml::Value::from(vec!["deferred"])
+        );
+    }
+
+    #[test]
+    fn press_codex_fresh_install_and_user_omit_value() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        install_mcp_at("codex", &path);
+        let fresh: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            fresh["mcp_servers"]["tilth"]["omit_tools_from"],
+            toml::Value::from(vec!["deferred"])
+        );
+
+        let path = seed(
+            home.path(),
+            "user.toml",
+            "[mcp_servers]\ntilth = { command = \"x\", omit_tools_from = [] }\n",
+        );
+        install_mcp_at("codex", &path);
+        let first = fs::read(&path).unwrap();
+        install_mcp_at("codex", &path);
+        assert_eq!(first, fs::read(&path).unwrap(), "reinstall changed bytes");
+        let user: toml::Value = toml::from_str(std::str::from_utf8(&first).unwrap()).unwrap();
+        assert_eq!(
+            user["mcp_servers"]["tilth"]["omit_tools_from"],
+            toml::Value::Array(vec![])
+        );
+    }
+
+    #[test]
+    fn press_non_object_tilth_entry_is_replaced_and_gets_the_opt_out() {
+        for stale in ["\"old\"", "null", "[1, 2]", "7", "true"] {
+            let seeded = format!(r#"{{"mcpServers": {{"tilth": {stale}}}}}"#);
+            let merged = press_install_twice("copilot-cli", "mcp.json", &seeded);
+            assert_eq!(merged["deferTools"], json!("never"), "{stale}");
+            assert_eq!(merged["args"], json!(["--mcp"]), "{stale}");
+            assert!(merged["command"].is_string(), "{stale}");
+        }
+    }
+
+    #[test]
+    fn press_antigravity_non_object_user_tools_survive_without_panic() {
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "tools": "all"}}}"#;
+        let merged = press_install_twice("antigravity", "mcp_config.json", seeded);
+        assert_eq!(merged["tools"], json!("all"));
+
+        let seeded = r#"{"mcpServers": {"tilth": {"command": "x",
+            "tools": {"tilth_read": true, "tilth_search": null}}}}"#;
+        let merged = press_install_twice("antigravity", "mcp_config.json", seeded);
+        assert_eq!(merged["tools"]["tilth_read"], json!(true));
+        assert_eq!(merged["tools"]["tilth_search"], json!(null));
+        assert_eq!(merged["tools"]["tilth_write"], json!({"eager": true}));
+    }
+
+    #[test]
+    fn press_opencode_reinstall_keeps_user_keys_and_is_byte_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        let seeded = r#"{"mcp": {"tilth": {"type": "local", "command": ["/old/tilth"],
+            "enabled": false, "environment": {"A": "1"}}, "other": {"type": "local"}}}"#;
+        let path = seed(home.path(), "opencode.json", seeded);
+        install_mcp_at("opencode", &path);
+        let first = fs::read(&path).unwrap();
+        install_mcp_at("opencode", &path);
+        assert_eq!(first, fs::read(&path).unwrap(), "reinstall changed bytes");
+        let cfg = read_json(&path);
+        let tilth = &cfg["mcp"]["tilth"];
+        assert_eq!(tilth["enabled"], json!(false));
+        assert_eq!(tilth["environment"], json!({"A": "1"}));
+        assert_eq!(tilth["type"], json!("local"));
+        assert_ne!(tilth["command"], json!(["/old/tilth"]));
+        assert!(tilth.get("deferTools").is_none() && tilth.get("toolExposure").is_none());
+        assert_eq!(cfg["mcp"]["other"], json!({"type": "local"}));
+    }
+
+    #[test]
+    fn press_codex_inline_table_entry_keeps_env_and_reparses() {
+        let home = tempfile::tempdir().unwrap();
+        let path = seed(
+            home.path(),
+            "config.toml",
+            "[mcp_servers]\ntilth = { command = \"x\", env = { A = \"1\" } }\n",
+        );
+        install_mcp_at("codex", &path);
+        let first = fs::read_to_string(&path).unwrap();
+        install_mcp_at("codex", &path);
+        assert_eq!(first, fs::read_to_string(&path).unwrap(), "bytes changed");
+        let doc: toml::Value = toml::from_str(&first).unwrap();
+        let tilth = &doc["mcp_servers"]["tilth"];
+        assert_eq!(tilth["env"]["A"].as_str(), Some("1"));
+        assert_ne!(tilth["command"].as_str(), Some("x"));
+        assert_eq!(
+            tilth["omit_tools_from"],
+            toml::Value::from(vec!["deferred"])
+        );
+    }
+
+    #[test]
+    fn press_codex_non_table_tilth_entry_is_replaced() {
+        for stale in ["1", "\"old\"", "[1, 2]", "true"] {
+            let home = tempfile::tempdir().unwrap();
+            let path = seed(
+                home.path(),
+                "config.toml",
+                &format!("[mcp_servers]\ntilth = {stale}\nother = 2\n"),
+            );
+            install_mcp_at("codex", &path);
+            let first = fs::read_to_string(&path).unwrap();
+            install_mcp_at("codex", &path);
+            assert_eq!(first, fs::read_to_string(&path).unwrap(), "{stale}");
+            let doc: toml::Value = toml::from_str(&first).unwrap();
+            let tilth = &doc["mcp_servers"]["tilth"];
+            assert!(tilth["command"].is_str(), "{stale}: {first}");
+            assert_eq!(
+                tilth["omit_tools_from"],
+                toml::Value::from(vec!["deferred"]),
+                "{stale}"
+            );
+            assert_eq!(doc["mcp_servers"]["other"].as_integer(), Some(2));
         }
     }
 

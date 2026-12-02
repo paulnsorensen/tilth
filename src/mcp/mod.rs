@@ -16,6 +16,14 @@ mod tools;
 
 use tools::{tool_definitions, tool_read, tool_search_v2, tool_write};
 
+/// Names of the tools the MCP server registers, in registry order.
+pub(crate) fn tool_names() -> Vec<String> {
+    tool_definitions()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// Shared dependencies passed through the request → dispatch pipeline.
 #[derive(Clone)]
 struct Services {
