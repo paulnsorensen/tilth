@@ -11,7 +11,7 @@ tilth install <host>
 
 The command keeps your other config entries. It adds one `tilth` server entry, or merges into the existing one.
 A merge replaces only the launch command (`command` and `args`; for `opencode`, `type` and `command`). Other keys in the entry stay, for example `env` or a deferred-loading opt-out.
-For Claude Code, Codex, and Pi, installation stops if the existing entry uses a remote transport. Rename that entry before installing local tilth.
+When the existing entry is remote (it has `url`, `serverUrl`, or `httpUrl`, or a `type` other than `stdio` or `local`), the install replaces it whole with the local entry.
 
 | Host | Config file |
 |---|---|

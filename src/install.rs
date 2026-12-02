@@ -750,9 +750,6 @@ fn follow_dangling_link(path: &std::path::Path) -> PathBuf {
     current
 }
 
-const REMOTE_TILTH_ENTRY: &str =
-    "cannot merge a local command into a remote tilth entry; rename the existing entry first";
-
 /// Writes the tilth entry into the host's config file, in the host's format.
 fn write_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
     match host_info.format {
@@ -778,19 +775,6 @@ fn write_json_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
         json!({})
     };
 
-    if matches!(host, "pi" | "claude-code") {
-        let existing = &config[servers_key]["tilth"];
-        if existing.get("url").is_some()
-            || existing["type"]
-                .as_str()
-                .is_some_and(|kind| kind != "stdio")
-        {
-            return Err(format!(
-                "{}: {REMOTE_TILTH_ENTRY}",
-                host_info.path.display()
-            ));
-        }
-    }
     let entry = upsert_json_server(
         &mut config,
         servers_key,
@@ -906,7 +890,9 @@ fn insert_tilth_table(root: &mut toml_edit::Table, table: toml_edit::Table) -> R
 }
 
 /// Sets `command` and `args` in `[mcp_servers.tilth]` and keeps every other
-/// key of an existing table, so a user's `env` or opt-out survives a reinstall.
+/// key of an existing local table, so a user's `env` or opt-out survives a
+/// reinstall. A remote table (one with `url`) is replaced whole, because Codex
+/// rejects `url` next to `command`.
 /// Adds `omit_tools_from = ["deferred"]` when the table lacks the key, so Codex
 /// loads tilth's tools up front. Codex ignores unknown server keys: 0.166.0
 /// loads a config with an unknown key, and the 0.30.0 and 0.100.0 server
@@ -917,20 +903,18 @@ fn insert_tilth_table(root: &mut toml_edit::Table, table: toml_edit::Table) -> R
 fn upsert_toml_tilth_table(doc: &mut toml_edit::DocumentMut) -> Result<(), String> {
     let (command, args) = tilth_command_and_args();
     let root = doc.as_table_mut();
-    let has_tilth_table = root
+    let local_tilth_table = root
         .get("mcp_servers")
         .and_then(toml_edit::Item::as_table_like)
         .and_then(|servers| servers.get("tilth"))
-        .is_some_and(toml_edit::Item::is_table_like);
-    if !has_tilth_table {
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|table| !table.contains_key("url"));
+    if !local_tilth_table {
         insert_tilth_table(root, toml_edit::Table::new())?;
     }
     let table = root["mcp_servers"]["tilth"]
         .as_table_like_mut()
         .ok_or("mcp_servers.tilth is not a TOML table")?;
-    if table.contains_key("url") {
-        return Err(REMOTE_TILTH_ENTRY.into());
-    }
     for (key, item) in build_tilth_toml_table(&command, &args) {
         table.insert(&key, item);
     }
@@ -1247,8 +1231,9 @@ fn home_dir() -> Result<PathBuf, String> {
 
 /// Merges the tilth server entry into a JSON config under the given servers key
 /// and returns the merged entry. Keys in `entry` (the launch command) replace
-/// the old values; every other key of an existing tilth object stays, so a
-/// user's `env` or opt-out survives a reinstall.
+/// the old values; every other key of an existing local tilth object stays, so
+/// a user's `env` or opt-out survives a reinstall. A remote entry is replaced
+/// whole, because its transport keys would conflict with the local command.
 fn upsert_json_server<'a>(
     config: &'a mut Value,
     servers_key: &str,
@@ -1264,10 +1249,25 @@ fn upsert_json_server<'a>(
         .entry("tilth")
         .or_insert(Value::Null);
     match (&mut *slot, entry) {
-        (Value::Object(existing), Value::Object(launch)) => existing.extend(launch),
+        (Value::Object(existing), Value::Object(launch)) if !is_remote_entry(existing) => {
+            existing.extend(launch);
+        }
         (old, entry) => *old = entry,
     }
     Ok(slot)
+}
+
+/// True when a JSON server entry connects over HTTP: it has a URL key
+/// (`url`, Windsurf `serverUrl`, Gemini `httpUrl`) or a `type` other than a
+/// local process.
+fn is_remote_entry(entry: &serde_json::Map<String, Value>) -> bool {
+    ["url", "serverUrl", "httpUrl"]
+        .iter()
+        .any(|key| entry.contains_key(*key))
+        || entry
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| !matches!(kind, "stdio" | "local"))
 }
 
 /// Returns the VS Code globalStorage path for a given extension and settings filename.
@@ -2352,30 +2352,74 @@ mod tests {
     }
 
     #[test]
-    fn remote_reinstall_fails_without_writing_the_config() {
-        let url = r#"{"mcpServers":{"tilth":{"url":"https://example.invalid/mcp"}}}"#;
-        let http =
-            r#"{"mcpServers":{"tilth":{"type":"http","url":"https://example.invalid/mcp"}}}"#;
-        for (host, content) in [
-            ("pi", url),
-            ("claude-code", http),
+    fn press_remote_entry_is_replaced_whole_on_every_host() {
+        let remote = |entry: &str| format!(r#"{{"mcpServers":{{"tilth":{entry}}}}}"#);
+        let cases = [
+            ("pi", remote(r#"{"url":"https://e.invalid/mcp","enabled":true}"#)),
             (
-                "codex",
-                "[mcp_servers.tilth]\nurl = \"https://example.invalid/mcp\"\n",
+                "claude-code",
+                remote(r#"{"type":"http","url":"https://e.invalid/mcp"}"#),
             ),
-        ] {
+            ("cursor", remote(r#"{"url":"https://e.invalid/mcp"}"#)),
+            ("windsurf", remote(r#"{"serverUrl":"https://e.invalid/mcp"}"#)),
+            ("gemini", remote(r#"{"httpUrl":"https://e.invalid/mcp"}"#)),
+            (
+                "opencode",
+                r#"{"mcp":{"tilth":{"type":"remote","url":"https://e.invalid/mcp","headers":{"A":"b"}}}}"#
+                    .to_string(),
+            ),
+        ];
+        for (host, content) in cases {
             let home = tempfile::tempdir().unwrap();
-            let path = seed(home.path(), "config", content);
-            let info = HostInfo {
-                path: path.clone(),
-                ..resolve_host(host).unwrap()
+            let path = seed(home.path(), "config.json", &content);
+            install_mcp_at(host, &path);
+            let first = fs::read(&path).unwrap();
+            install_mcp_at(host, &path);
+            assert_eq!(
+                first,
+                fs::read(&path).unwrap(),
+                "{host}: reinstall changed bytes"
+            );
+            let key = if host == "opencode" {
+                "mcp"
+            } else {
+                "mcpServers"
             };
-            let error = write_config(&info, host).unwrap_err();
-            assert!(error.contains("remote"), "{host}: {error}");
-            assert_eq!(fs::read_to_string(path).unwrap(), content, "{host}");
+            let entry = read_json(&path)[key]["tilth"].clone();
+            for gone in ["url", "serverUrl", "httpUrl", "headers", "enabled"] {
+                assert!(entry.get(gone).is_none(), "{host}: {gone} kept: {entry}");
+            }
+            assert!(!entry["command"].is_null(), "{host}: {entry}");
+            assert!(
+                entry["type"].is_null() || entry["type"] == json!("local"),
+                "{host}: {entry}"
+            );
         }
-    }
 
+        let home = tempfile::tempdir().unwrap();
+        let path = seed(
+            home.path(),
+            "config.toml",
+            "[mcp_servers.tilth]\nurl = \"https://e.invalid/mcp\"\nbearer_token_env_var = \"T\"\n",
+        );
+        install_mcp_at("codex", &path);
+        let first = fs::read_to_string(&path).unwrap();
+        install_mcp_at("codex", &path);
+        assert_eq!(
+            first,
+            fs::read_to_string(&path).unwrap(),
+            "codex: reinstall changed bytes"
+        );
+        let doc: toml::Value = toml::from_str(&first).unwrap();
+        let tilth = &doc["mcp_servers"]["tilth"];
+        assert!(tilth.get("url").is_none(), "{first}");
+        assert!(tilth.get("bearer_token_env_var").is_none(), "{first}");
+        assert!(tilth["command"].is_str(), "{first}");
+        assert_eq!(
+            tilth["omit_tools_from"],
+            toml::Value::from(vec!["deferred"])
+        );
+    }
     #[test]
     fn press_pi_leaves_a_user_server_exposure_alone() {
         let seeded = r#"{"mcpServers": {"tilth": {"command": "x", "exposure": "deferred"}}}"#;
@@ -2482,7 +2526,7 @@ mod tests {
     #[test]
     fn press_opencode_reinstall_keeps_user_keys_and_is_byte_idempotent() {
         let home = tempfile::tempdir().unwrap();
-        let seeded = r#"{"mcp": {"tilth": {"type": "remote", "command": ["/old/tilth"],
+        let seeded = r#"{"mcp": {"tilth": {"type": "local", "command": ["/old/tilth"],
             "enabled": false, "environment": {"A": "1"}}, "other": {"type": "local"}}}"#;
         let path = seed(home.path(), "opencode.json", seeded);
         install_mcp_at("opencode", &path);
