@@ -11,6 +11,7 @@ tilth install <host>
 
 The command keeps your other config entries. It adds one `tilth` server entry, or merges into the existing one.
 A merge replaces only the launch command (`command` and `args`; for `opencode`, `type` and `command`). Other keys in the entry stay, for example `env` or a deferred-loading opt-out.
+For Claude Code, Codex, and Pi, installation stops if the existing entry uses a remote transport. Rename that entry before installing local tilth.
 
 | Host | Config file |
 |---|---|
@@ -58,11 +59,11 @@ Other hosts read only their own config. `tilth install` writes the up-front sett
 | `codex` | `omit_tools_from = ["deferred"]` | `omit_tools_from = []` |
 | `copilot-cli` | `"deferTools": "never"` | `"deferTools": "auto"` |
 | `antigravity` | `"tools": {"<tool>": {"eager": true}}` for each tilth tool | `"eager": false` for a tool |
-| `pi` | `"toolExposure": {"<tool>": "direct"}` for each tilth tool | a server `"exposure"`, or a different value for a tool |
+| `pi` | `"toolExposure": {"<tool>": "direct"}` for tools without an exposure rule | change each tool value, or remove the overrides and set server `"exposure": "deferred"` |
 
 - The install writes a key only when the entry does not have it. A value you set stays after a reinstall.
-- The per-tool maps list every tool that the server registers.
-- `pi`: a server-wide `exposure` value is your choice, so the install then writes no `toolExposure`.
+- Pi gives exact tool names priority over matching `*` patterns. Both override server-wide `exposure`.
+- When you set server-wide `exposure`, installation adds no per-tool defaults. It keeps existing overrides, including those from earlier installs.
 - `codex`: Codex 0.166.0 accepts `omit_tools_from`. Older Codex versions ignore unknown server keys, so the key does not break their config.
 
 The install writes no up-front key for the other hosts. No server-side or config key is known for them.

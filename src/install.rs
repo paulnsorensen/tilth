@@ -750,6 +750,9 @@ fn follow_dangling_link(path: &std::path::Path) -> PathBuf {
     current
 }
 
+const REMOTE_TILTH_ENTRY: &str =
+    "cannot merge a local command into a remote tilth entry; rename the existing entry first";
+
 /// Writes the tilth entry into the host's config file, in the host's format.
 fn write_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
     match host_info.format {
@@ -775,6 +778,19 @@ fn write_json_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
         json!({})
     };
 
+    if matches!(host, "pi" | "claude-code") {
+        let existing = &config[servers_key]["tilth"];
+        if existing.get("url").is_some()
+            || existing["type"]
+                .as_str()
+                .is_some_and(|kind| kind != "stdio")
+        {
+            return Err(format!(
+                "{}: {REMOTE_TILTH_ENTRY}",
+                host_info.path.display()
+            ));
+        }
+    }
     let entry = upsert_json_server(
         &mut config,
         servers_key,
@@ -796,22 +812,47 @@ fn write_json_config(host_info: &HostInfo, host: &str) -> Result<(), String> {
 /// tool registry, so a new tool gets the setting on the next install.
 /// Claude Code needs no key: the server sends `_meta["anthropic/alwaysLoad"]`.
 fn eager_loading_defaults(host: &str, entry: &Value) -> Option<Value> {
-    let per_tool = |setting: Value| -> Value {
+    let per_tool = |setting: Value| {
         crate::mcp::tool_names()
             .into_iter()
             .map(|name| (name, setting.clone()))
             .collect::<serde_json::Map<_, _>>()
-            .into()
     };
     match host {
         "copilot-cli" => Some(json!({ "deferTools": "never" })),
         "antigravity" => Some(json!({ "tools": per_tool(json!({ "eager": true })) })),
         // A server-wide `exposure` is the user's choice; a per-tool key would override it.
         "pi" if entry.get("exposure").is_none() => {
-            Some(json!({ "toolExposure": per_tool(json!("direct")) }))
+            let mut defaults = per_tool(json!("direct"));
+            if let Some(rules) = entry["toolExposure"].as_object() {
+                defaults.retain(|name, _| !rules.keys().any(|rule| pi_tool_matches(rule, name)));
+            }
+            Some(json!({ "toolExposure": defaults }))
         }
         _ => None,
     }
+}
+
+/// Pi matches the whole tool name. Only `*` is a wildcard.
+fn pi_tool_matches(pattern: &str, name: &str) -> bool {
+    let Some((prefix, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let mut parts = tail.split('*');
+    let suffix = parts.next_back().unwrap_or_default();
+    let Some(mut rest) = name
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    for part in parts {
+        let Some((_, remaining)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = remaining;
+    }
+    true
 }
 
 /// Adds each key of `defaults` that `target` lacks, recursing into objects on
@@ -887,6 +928,9 @@ fn upsert_toml_tilth_table(doc: &mut toml_edit::DocumentMut) -> Result<(), Strin
     let table = root["mcp_servers"]["tilth"]
         .as_table_like_mut()
         .ok_or("mcp_servers.tilth is not a TOML table")?;
+    if table.contains_key("url") {
+        return Err(REMOTE_TILTH_ENTRY.into());
+    }
     for (key, item) in build_tilth_toml_table(&command, &args) {
         table.insert(&key, item);
     }
@@ -2292,6 +2336,44 @@ mod tests {
         assert_eq!(merged["env"], json!({"A": "1"}));
         assert_eq!(merged["toolExposure"]["tilth_write"], json!("hidden"));
         assert_eq!(merged["toolExposure"]["tilth_read"], json!("direct"));
+    }
+
+    #[test]
+    fn pi_reinstall_respects_star_patterns_without_treating_question_marks_as_wildcards() {
+        let seeded = r#"{"mcpServers":{"tilth":{"toolExposure":{
+            "tilth_*r*te":"hidden","tilth_????":"deferred"
+        }}}}"#;
+        let merged = press_install_twice("pi", "mcp.json", seeded);
+        assert_eq!(
+            merged["toolExposure"],
+            json!({"tilth_*r*te":"hidden","tilth_????":"deferred",
+                   "tilth_read":"direct","tilth_search":"direct"})
+        );
+    }
+
+    #[test]
+    fn remote_reinstall_fails_without_writing_the_config() {
+        let url = r#"{"mcpServers":{"tilth":{"url":"https://example.invalid/mcp"}}}"#;
+        let http =
+            r#"{"mcpServers":{"tilth":{"type":"http","url":"https://example.invalid/mcp"}}}"#;
+        for (host, content) in [
+            ("pi", url),
+            ("claude-code", http),
+            (
+                "codex",
+                "[mcp_servers.tilth]\nurl = \"https://example.invalid/mcp\"\n",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let path = seed(home.path(), "config", content);
+            let info = HostInfo {
+                path: path.clone(),
+                ..resolve_host(host).unwrap()
+            };
+            let error = write_config(&info, host).unwrap_err();
+            assert!(error.contains("remote"), "{host}: {error}");
+            assert_eq!(fs::read_to_string(path).unwrap(), content, "{host}");
+        }
     }
 
     #[test]
