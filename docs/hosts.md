@@ -9,7 +9,8 @@ The source of truth is `src/install.rs`.
 tilth install <host>
 ```
 
-The command keeps your other config entries. It adds or replaces one `tilth` server entry.
+The command keeps your other config entries. It adds one `tilth` server entry, or merges into the existing one.
+A merge replaces only the launch command (`command` and `args`; for `opencode`, `type` and `command`). Other keys in the entry stay, for example `env` or a deferred-loading opt-out.
 
 | Host | Config file |
 |---|---|
@@ -40,6 +41,31 @@ The entry runs the absolute path of the `tilth` binary that ran the install, wit
 When that binary is inside `node_modules`, the entry is `npx <package> --mcp` instead, where `<package>` is the npm package that holds the binary. From the nightly package, the entry is `npx @paulnsorensen/tilth-nightly --mcp`. The `--hook` entry uses the same `npx` form. See [Install](../README.md#install).
 
 The installer accepts `--edit` for compatibility and ignores it. The server always serves `tilth_write`.
+
+## Deferred tool loading
+
+Many hosts hide MCP tool schemas behind a tool search until the agent asks for them.
+An agent that calls tilth before its schema loads gets an error. In Claude Code, the call fails with `InputValidationError`, because the schema loads only after `ToolSearch` selects the tool.
+
+The server asks Claude Code to load each tilth schema up front. Every tool in `tools/list` carries `"_meta": {"anthropic/alwaysLoad": true}`.
+Claude Code v2.1.285 and later honor this key. Older versions ignore it. A server entry with `"alwaysLoad": false` still defers all tilth tools (v2.1.287 and later).
+
+Other hosts read only their own config. `tilth install` writes the up-front setting for these hosts:
+
+| Host | `tilth install` writes | Opt out by hand |
+|---|---|---|
+| `claude-code` | nothing (the server sends `_meta`) | `"alwaysLoad": false` on the server entry |
+| `codex` | `omit_tools_from = ["deferred"]` | `omit_tools_from = []` |
+| `copilot-cli` | `"deferTools": "never"` | `"deferTools": "auto"` |
+| `antigravity` | `"tools": {"<tool>": {"eager": true}}` for each tilth tool | `"eager": false` for a tool |
+| `pi` | `"toolExposure": {"<tool>": "direct"}` for each tilth tool | a server `"exposure"`, or a different value for a tool |
+
+- The install writes a key only when the entry does not have it. A value you set stays after a reinstall.
+- The per-tool maps list every tool that the server registers.
+- `pi`: a server-wide `exposure` value is your choice, so the install then writes no `toolExposure`.
+- `codex`: Codex 0.166.0 accepts `omit_tools_from`. Older Codex versions ignore unknown server keys, so the key does not break their config.
+
+The install writes no up-front key for the other hosts. No server-side or config key is known for them.
 
 ## Shell guard hook
 
