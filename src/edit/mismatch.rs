@@ -70,6 +70,21 @@ fn unseen_message(
     )
 }
 
+fn past_end_message(path: &str, line: u32, last: u32) -> String {
+    let p = crate::format::display_path_str(path);
+    if last == 0 {
+        return format!(
+            "Edit rejected for {p}: line {line} is past the end of the file, which is empty. \
+             Use append to add lines."
+        );
+    }
+    format!(
+        "Edit rejected for {p}: line {line} is past the end of the file, which has {last} lines. \
+         Resend the op with its line and end at {last} or less, or use append to add lines \
+         after line {last}."
+    )
+}
+
 /// A tag/content mismatch that recovery could not resolve.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MismatchError {
@@ -110,6 +125,10 @@ pub enum MismatchError {
         reread_hi: u32,
         reads: Vec<(u32, u32)>,
     },
+    /// A line op names a line after the last line of the file. No read can
+    /// display that line, so the refusal names the line count, not a re-read.
+    #[error("{}", past_end_message(path, *line, *last))]
+    PastEnd { path: String, line: u32, last: u32 },
     /// A `replace_text` anchor did not resolve against the live file. The
     /// specific match failure is what the caller must act on — reporting it as
     /// generic drift sends the agent into a re-read loop that cannot help.

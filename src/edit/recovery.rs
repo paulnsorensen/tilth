@@ -160,7 +160,18 @@ fn replay_session_chain(
 /// and block ops stay strict — every anchored line must have been displayed.
 pub fn check_seen_lines(snapshot: &Snapshot, path: &Path, ops: &[Op]) -> Result<(), MismatchError> {
     check_text_swap_overlap(snapshot, path, ops, ExactSwap::Gated)?;
-    check_strict_anchors(snapshot, path, ops)
+    // On the drift path the live file can hold lines past the snapshot's last
+    // line, so a line past that end is reported as not displayed.
+    check_strict_anchors(snapshot, path, ops, PastEnd::Unseen)
+}
+
+/// How [`check_strict_anchors`] reports a line past the snapshot's last line.
+/// `Named` (no drift: the snapshot is the live file) names the line count.
+/// `Unseen` (drift) reports the line as not displayed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PastEnd {
+    Named,
+    Unseen,
 }
 
 /// Whether a single `replace_text` whose `old` matches byte-exactly once may
@@ -280,7 +291,7 @@ pub(crate) fn unseen_match_spans(
         .cloned()
         .collect();
     check_text_swap_overlap(snapshot, path, &single, ExactSwap::Exempt).ok()?;
-    check_strict_anchors(snapshot, path, ops).ok()?;
+    check_strict_anchors(snapshot, path, ops, PastEnd::Named).ok()?;
     let mut shown = snapshot.clone();
     shown
         .seen_lines
@@ -454,6 +465,33 @@ pub(crate) fn current_match_ranges(path: &Path, text: &str, ops: &[Op]) -> Vec<(
     merge_ranges(ranges)
 }
 
+/// The line spans in `text` that the `replace_text` and `rewrite` ops of `ops`
+/// match, merged for one batched `tilth_read`. `None` when an op matches
+/// nothing, or matches more than once without `all`/`count`: then no span
+/// says where the agent should look.
+pub(crate) fn text_op_ranges(path: &Path, text: &str, ops: &[Op]) -> Option<Vec<(u32, u32)>> {
+    let lines = NewlineIndex::new(text);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for op in ops {
+        match op {
+            Op::TextSwap { old, .. } => {
+                let (start, end, _) = match_text_span(text, old).ok()?;
+                spans.push((start, end));
+            }
+            Op::TextSwapAll { old, .. } => spans.extend(find_all_text_spans(text, old, None).ok()?),
+            Op::Rewrite { pattern, .. } => {
+                spans.extend(rewrite_match_spans(path, text, pattern, None).ok()?);
+            }
+            _ => {}
+        }
+    }
+    let ranges = spans
+        .into_iter()
+        .map(|(start, end)| lines.content_line_span(start, end))
+        .collect();
+    Some(merge_ranges(ranges))
+}
+
 fn is_text_swap(op: &Op) -> bool {
     matches!(
         op,
@@ -464,15 +502,39 @@ fn is_text_swap(op: &Op) -> bool {
 // swaps handled above); a lowering failure skips the gate — apply_ops
 // re-lowers this same text and reports the real ApplyError. Live-lowering
 // paths re-check provenance themselves — see replay_session_chain.
-fn check_strict_anchors(snapshot: &Snapshot, path: &Path, ops: &[Op]) -> Result<(), MismatchError> {
+fn check_strict_anchors(
+    snapshot: &Snapshot,
+    path: &Path,
+    ops: &[Op],
+    past_end: PastEnd,
+) -> Result<(), MismatchError> {
     let non_text: Vec<Op> = ops.iter().filter(|o| !is_text_swap(o)).cloned().collect();
     let Ok(lowered) = lower_ops(path, &snapshot.text, &non_text) else {
         return Ok(());
     };
-    match snapshot.first_unseen_anchor(anchor_lines(&lowered.line_ops)) {
-        Some(line) => Err(unseen_anchor(snapshot, line, (line, line))),
-        None => Ok(()),
+    // A read displays lines 1..=last only, so no re-read can show a later line.
+    let last = u32::try_from(snapshot.text.lines().count()).unwrap_or(u32::MAX);
+    let beyond = anchor_lines(&lowered.line_ops)
+        .into_iter()
+        .filter(|&line| line > last)
+        .max();
+    if let (PastEnd::Named, Some(line)) = (past_end, beyond) {
+        return Err(MismatchError::PastEnd {
+            path: snapshot.path.clone(),
+            line,
+            last,
+        });
     }
+    // The region runs to the end of the op, so one re-read covers every line
+    // the op touches, not only the first unseen one.
+    for op in &lowered.line_ops {
+        let lines = anchor_lines(std::slice::from_ref(op));
+        if let Some(line) = snapshot.first_unseen_anchor(lines.iter().copied()) {
+            let end = lines.last().copied().unwrap_or(line).max(line);
+            return Err(unseen_anchor(snapshot, line, (line, end)));
+        }
+    }
+    Ok(())
 }
 
 /// Build the unseen-anchor rejection, naming the displayed ranges and the
@@ -553,7 +615,7 @@ pub enum EditError {
 /// or [`EditError::Apply`] when applying the ops fails.
 pub fn gated_apply(snapshot: &Snapshot, path: &Path, ops: &[Op]) -> Result<ApplyResult, EditError> {
     check_text_swap_overlap(snapshot, path, ops, ExactSwap::Exempt)?;
-    check_strict_anchors(snapshot, path, ops)?;
+    check_strict_anchors(snapshot, path, ops, PastEnd::Named)?;
     Ok(apply_ops(path, &snapshot.text, ops)?)
 }
 
@@ -890,6 +952,75 @@ mod tests {
 
         // An edit anchored on a displayed line passes.
         assert!(check_seen_lines(&snap, &p(), &swap(2, "x")).is_ok());
+    }
+
+    /// A line past the last line cannot be displayed by any read, so the gate
+    /// names the line count instead of a re-read (sentinel C2, 2026-12-02).
+    /// The phantom row after a final newline counts as past the end too.
+    #[test]
+    fn seen_lines_gate_names_a_line_past_the_end() {
+        let mut store = SnapshotStore::new();
+        let key = p().to_string_lossy().into_owned();
+        let tag = store.record(&key, "l1\nl2\nl3\n", [1, 2, 3]).unwrap();
+        let snap = store.by_tag(&key, tag).unwrap();
+        for end in [4, 9] {
+            let ops = vec![Op::Swap {
+                start: 1,
+                end,
+                payload: vec!["x".into()],
+            }];
+            let err = gated_apply(&snap, &p(), &ops).unwrap_err();
+            assert_eq!(
+                err,
+                EditError::Mismatch(MismatchError::PastEnd {
+                    path: key.clone(),
+                    line: end,
+                    last: 3
+                })
+            );
+            // On the drift path live can be longer than the snapshot, so the
+            // line stays a not-displayed refusal there.
+            let drift = check_seen_lines(&snap, &p(), &ops).unwrap_err();
+            assert!(
+                matches!(drift, MismatchError::UnseenAnchor { line: 4, .. }),
+                "{drift:?}"
+            );
+        }
+        assert!(gated_apply(&snap, &p(), &swap(3, "x")).is_ok());
+    }
+
+    /// The re-read for an unseen line op covers every line the op touches, so
+    /// one read (or one shown refusal) clears the whole op.
+    #[test]
+    fn seen_lines_gate_reread_covers_the_whole_op() {
+        let mut store = SnapshotStore::new();
+        let key = p().to_string_lossy().into_owned();
+        let text = (1..=50).fold(String::new(), |mut text, n| {
+            let _ = std::fmt::Write::write_fmt(&mut text, format_args!("l{n}\n"));
+            text
+        });
+        let tag = store.record(&key, &text, []).unwrap();
+        let snap = store.by_tag(&key, tag).unwrap();
+        let ops = vec![Op::Swap {
+            start: 18,
+            end: 39,
+            payload: vec!["x".into()],
+        }];
+        let err = check_seen_lines(&snap, &p(), &ops).unwrap_err();
+        let MismatchError::UnseenAnchor {
+            line,
+            reread_lo,
+            reread_hi,
+            ..
+        } = err
+        else {
+            panic!("expected UnseenAnchor, got {err:?}");
+        };
+        assert_eq!((line, reread_lo, reread_hi), (18, 18, 39));
+        assert_eq!(
+            unseen_anchor_lines(&snap, &p(), &ops),
+            Some((18..=39).collect())
+        );
     }
 
     #[test]

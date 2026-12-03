@@ -102,9 +102,10 @@ pub enum ApplyError {
     /// A block anchor could not be resolved to a span.
     #[error("could not resolve block anchor: {0}")]
     BlockUnresolved(String),
-    /// A file op (`CREATE`/`REM`/`MV`) combined with content ops, or more than one file op.
+    /// A file op (`create_file`/`delete_file`) combined with content ops, or
+    /// more than one file op. The message names the JSON op names.
     #[error(
-        "CREATE/REM cannot combine with content ops; at most one file op (CREATE/REM/MV) per section"
+        "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep one file op in this section and send the other ops in a later call"
     )]
     FileOpConflict,
     /// The requested text did not occur in the source.
@@ -1914,10 +1915,11 @@ mod tests {
         );
     }
 
-    /// `create_file` combined with a content op raises `FileOpConflict`, so the
-    /// message must not name REM — the op the caller never sent.
+    /// `create_file` combined with a content op raises `FileOpConflict`. The
+    /// message names the JSON ops the caller can send, not the internal
+    /// CREATE/REM/MV grammar.
     #[test]
-    fn file_op_conflict_message_names_create_not_only_rem() {
+    fn file_op_conflict_message_names_the_json_ops() {
         let err = FileOp::from_ops(&[
             Op::Create {
                 content: "x\n".into(),
@@ -1928,7 +1930,7 @@ mod tests {
         assert_eq!(err, ApplyError::FileOpConflict);
         assert_eq!(
             err.to_string(),
-            "CREATE/REM cannot combine with content ops; at most one file op (CREATE/REM/MV) per section"
+            "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep one file op in this section and send the other ops in a later call"
         );
     }
 
