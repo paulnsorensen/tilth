@@ -288,3 +288,14 @@ Session 2026-08-02; spec at the durable corpus
 - **Decision:** PR #462 makes `fill_live_tag` in `src/mcp/tools/write.rs` fill line-anchored sections too. The fill needs two facts. The head snapshot of the file must come from a read, not a write. Its text must equal the live file. `create_file` sections stay tagless. Text-op sections keep the ADR-010 rule.
 - **Why a write snapshot does not count:** A line number carries no content check. After a write shifts the lines, the numbers of an earlier view are stale. The first version of the fix let a tagless replace land on a shifted line. A read of the live file proves that the numbers are current.
 - **Verification:** the unit tests in `src/mcp/tools/write.rs`.
+
+### ADR-015: Every kept refusal names a one-call recovery (sentinel C2, amends ADR-005 and ADR-014) [status: accepted]
+
+- **Context:** The 2026-12-02 tool sentinel saw `tilth_write` failures rise from 1.55% to 2.82% of calls. A triage of 100 recorded failures found no false refusal at HEAD. The one false refusal was a tagless line op before PR #462 (ADR-014). 31 refusals were correct but their message did not let the agent recover in one call. The rise came from agent behavior (more tagless sections, more whole-file `replace` ops with a wrong line count), not from #457, #462, or #478: each weak message predates all three.
+- **Decision:**
+  1. A line op past the last line of the file gets `MismatchError::PastEnd`, which names the line count. Before, the gate asked for a re-read that cannot show the line (`Re-read f.md#1-31 to cover line 32`). Only the no-drift path (`gated_apply`) names it. On the drift path the live file can be longer than the snapshot, so `check_seen_lines` keeps the not-displayed refusal.
+  2. The re-read region of an unseen line op runs to the end of the op. Before, it covered only the first unseen line, so `unseen_anchor_lines` added one line per round and gave up after 8 rounds. A `replace` over more than 8 unseen lines got a plain refusal, and each retry failed on the next line.
+  3. A tagless `replace_text` or `rewrite` section names `tilth_read paths [...]` for the line spans of its matches (`text_op_ranges` in `src/edit/recovery.rs`), or the whole file when an op matches nothing.
+  4. `FileOpConflict` names the JSON ops (`create_file`, `delete_file`, `move_file`), not the internal CREATE/REM/MV grammar.
+- **Not changed:** the seen-lines gate and tag verification accept and refuse the same edits as before. The `replace_text` not-found message still names the tag and a preview, not a read call.
+- **Verification:** `tests/mcp_v2/test_write_recovery_hints.py` (each case fails at the parent commit), and the unit tests `seen_lines_gate_names_a_line_past_the_end` and `seen_lines_gate_reread_covers_the_whole_op` in `src/edit/recovery.rs`.

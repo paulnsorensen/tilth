@@ -25,8 +25,8 @@ use crate::edit::json::{lower_edits, teaching_error_for_string};
 use crate::edit::mismatch::MismatchError;
 use crate::edit::parser::{Cursor, Op, Section};
 use crate::edit::recovery::{
-    check_seen_lines, current_match_ranges, gated_apply, try_recover, unseen_anchor_lines,
-    unseen_match_spans, EditError,
+    check_seen_lines, current_match_ranges, gated_apply, text_op_ranges, try_recover,
+    unseen_anchor_lines, unseen_match_spans, EditError,
 };
 use crate::edit::snapshots::{Snapshot, SnapshotStore};
 use crate::edit::tag::{compute_file_hash, format_header};
@@ -586,14 +586,7 @@ fn resolve_edit(
         // Tagless [path]: seed a new file or edit live with no source-line provenance.
         None => {
             if has_text_op(&section.ops) {
-                return Err(TilthError::EditRejected(
-                    "replace_text/rewrite requires the [path#TAG] from a tilth_read or tilth_search \
-                     result; a search match header or a section read (path#12-40) carries the \
-                     whole-file tag without reading the file in full, but rewrite and all/count \
-                     matches must occur in the lines it displayed. Files over the tag cap mint no \
-                     tag — use line ops there."
-                        .into(),
-                ));
+                return Err(tagless_text_error(path, live, &section.ops));
             }
             let snap = synthetic_snapshot(&key, live, live_tag);
             let r = gated_apply(&snap, path, &section.ops)?;
@@ -619,6 +612,28 @@ fn resolve_edit(
             recover_edit(&store, section, path, &key, tag, live)
         }
     }
+}
+
+/// The refusal for a tagless `replace_text` or `rewrite` section that no
+/// snapshot of the live file could fill. It names the `tilth_read` call that
+/// displays every match, or the whole file when an op matches nothing, so the
+/// agent reads once and resends the section with the tag that read prints.
+fn tagless_text_error(path: &Path, live: &str, ops: &[Op]) -> TilthError {
+    let p = crate::format::display_path(path);
+    let paths: Vec<String> = match text_op_ranges(path, live, ops) {
+        Some(ranges) if !ranges.is_empty() => ranges
+            .iter()
+            .map(|(lo, hi)| format!("{p}#{lo}-{hi}"))
+            .collect(),
+        _ => vec![p.clone()],
+    };
+    let paths = serde_json::Value::from(paths);
+    TilthError::EditRejected(format!(
+        "replace_text/rewrite requires the [path#TAG] from a tilth_read or tilth_search \
+         result, and this section has no tag. Call tilth_read paths {paths}, then resend \
+         this section with the tag that read prints. A file over the tag cap prints no \
+         tag; use line ops there."
+    ))
 }
 
 /// The drift/collision egress: the recorded snapshot (if any) no longer matches
@@ -2415,7 +2430,7 @@ mod tests {
         )
         .expect_err("all sections failed → isError");
         assert!(
-            out.contains("at most one file op (CREATE/REM/MV)"),
+            out.contains("at most one create_file, delete_file, or move_file op"),
             "delete_file + move_file in one drifted section must be a FileOpConflict, got:\n{out}"
         );
         assert!(p.exists(), "rejected conflict must not remove the file");
@@ -2999,9 +3014,8 @@ mod tests {
         };
         let err = resolve_edit(&section, &p, &session, original, root).unwrap_err();
         match err {
-            // The rejection must name the cheap route to a tag; stating only
-            // the requirement drove agents into a full re-read of a large file
-            // when a section read would have supplied the same whole-file tag.
+            // The rejection names the exact section read that shows the match,
+            // so one read supplies the tag and displays the matched lines.
             TilthError::EditRejected(message) => {
                 assert!(
                     message.starts_with(
@@ -3010,18 +3024,13 @@ mod tests {
                     "unexpected rejection: {message}"
                 );
                 assert!(
-                    message.contains("section read"),
-                    "rejection must point at the section-read route: {message}"
+                    message.contains("Call tilth_read paths [\"")
+                        && message.contains("tagless.rs#1-1\"]"),
+                    "rejection must name the read of the matched line: {message}"
                 );
                 assert!(
                     message.contains("over the tag cap"),
                     "rejection must name the over-cap case that has no tag: {message}"
-                );
-                // Pointing at the section read without this constraint sent
-                // agents into a second failed round trip via UnseenAnchor.
-                assert!(
-                    message.contains("must occur in the lines it displayed"),
-                    "rejection must state the seen-lines constraint: {message}"
                 );
             }
             other => panic!("expected EditRejected, got {other:?}"),
@@ -3747,10 +3756,7 @@ mod tests {
         .expect_err("all sections failed → isError");
         assert_eq!(
             out,
-            format!(
-                "## {}\nerror: CREATE/REM cannot combine with content ops; at most one file op (CREATE/REM/MV) per section",
-                rel(&p)
-            )
+            format!("## {}\nerror: {}", rel(&p), ApplyError::FileOpConflict)
         );
         assert!(
             !p.exists(),
@@ -3776,10 +3782,7 @@ mod tests {
         .expect_err("all sections failed → isError");
         assert_eq!(
             out,
-            format!(
-                "## {}\nerror: CREATE/REM cannot combine with content ops; at most one file op (CREATE/REM/MV) per section",
-                rel(&p)
-            )
+            format!("## {}\nerror: {}", rel(&p), ApplyError::FileOpConflict)
         );
         assert!(
             !p.exists(),
@@ -4597,7 +4600,10 @@ mod tests {
         let tag = create_for_test(&root.join("nonl2.go"), root, "a\nb\nc", &session, &bloom);
         let err = line_edit(&root.join("nonl2.go"), root, &tag, 4, "d", &session, &bloom)
             .expect_err("line 4 was never authored");
-        assert!(err.contains("never displayed"), "{err}");
+        assert!(
+            err.contains("line 4 is past the end of the file, which has 3 lines"),
+            "{err}"
+        );
     }
 
     #[test]
