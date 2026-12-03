@@ -113,14 +113,15 @@ class ReadCoalesce(unittest.TestCase):
         self.assertEqual(text.count("[f.py#"), 2, text)
         self.assertEqual(shown(text), list(range(10, 31)) + list(range(60, 71)), text)
 
-    def test_unchanged_reread_of_a_merged_batch_is_a_stub(self):
+    # One server serves every agent context, so a re-read sends the text again.
+    def test_reread_of_a_merged_batch_sends_the_text(self):
         self.write_file("f.py", flat(120))
         result = self.run_session(
             self.read(2, ["f.py#10-40", "f.py#35-80"]),
             self.read(3, ["f.py#10-40", "f.py#35-80"]))
         text = harness.tool_result_text(result.response_by_id(3))
-        self.assertIn("unchanged since your last read", text)
-        self.assertEqual(shown(text), [], text)
+        self.assertNotIn("unchanged", text)
+        self.assertEqual(shown(text), list(range(10, 81)), text)
 
     def test_batch_merged_to_one_section_keeps_the_batch_header(self):
         self.write_file("f.py", flat(120))
@@ -213,16 +214,16 @@ class ReadCoalesce(unittest.TestCase):
         self.assertIn("if_modified_since", meta, text[:200])
         self.assertNotIn("next_view", meta, text[:200])
 
-    # A shortened section that shows no line (here an unchanged-reread stub)
+    # A shortened section that shows no line (here an if_modified_since stub)
     # adds no entry, the same as it gets no `Next:` note.
     def test_batch_header_skips_a_shortened_section_that_shows_no_line(self):
         self.write_file("h.py", self.over_budget_source())
         self.write_file("g.py", flat(3))
         result = self.run_session(
-            self.read(2, ["h.py#1-210"]),
-            self.read(3, ["g.py#1-3", "h.py#1-210"]))
+            self.read(3, ["g.py#1-3", "h.py#1-210"],
+                      if_modified_since="2099-01-01T00:00:00Z"))
         text = harness.tool_result_text(result.response_by_id(3))
-        self.assertIn("unchanged since your last read", text)
+        self.assertIn("(unchanged @ 2099-01-01T00:00:00Z)", text)
         self.assertNotIn("Next: tilth_read", text)
         self.assertNotIn("next_view", header(text), text[:200])
 
