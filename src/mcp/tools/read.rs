@@ -289,15 +289,6 @@ fn render_read(
                 } else {
                     read_single_with_suffix(path, suffix, signature, force_stripped, cache)
                 };
-                if let Some(stub) = unchanged_reread_stub(
-                    session,
-                    path,
-                    suffix,
-                    (signature, force_stripped, force_full),
-                    &spec,
-                ) {
-                    return PerPath::Content(label, stub, None, None);
-                }
                 let next = shown_next(&spec, nexts.get(index));
                 let body = with_continuation(body, next);
                 // Name the file; the wrapper records the lines this part's own
@@ -513,20 +504,6 @@ fn render_read(
     if !matches!(suffix, PathSuffix::None) {
         session.record_read(&path);
         let (body, spec) = read_single_with_suffix(&path, &suffix, force_signature, false, cache);
-        if let Some(stub) = unchanged_reread_stub(
-            session,
-            &path,
-            &suffix,
-            (force_signature, false, force_full),
-            &spec,
-        ) {
-            return Ok(Rendered::plain(finalize_response(
-                since.map(|_| now),
-                serde_json::Map::new(),
-                &stub,
-                budget,
-            )));
-        }
         let next = shown_next(&spec, nexts.first());
         let mut meta = serde_json::Map::new();
         if let Some(next) = next {
@@ -593,20 +570,6 @@ fn render_read(
 
     // Cold-path fuzzy resolution: scope the gitignore-aware tree walk to the
     // per-call `cwd`, not the server's own process directory.
-    if let Some(stub) = unchanged_reread_stub(
-        session,
-        &path,
-        &suffix,
-        (false, false, force_full),
-        &crate::read::SeenSpec::Whole,
-    ) {
-        return Ok(Rendered::plain(finalize_response(
-            None,
-            serde_json::Map::new(),
-            &stub,
-            budget,
-        )));
-    }
     let mut output = crate::read::read_file_resolving(&path, None, force_full, cache, true, cwd)
         .map_err(|e| e.to_string())?;
     // An outlined view emits no `[path#TAG]` and no numbered lines, so it
@@ -1165,36 +1128,6 @@ fn cut_note(text: &str, kept_end: usize, parts: &[Part], ctx: &CutCtx, limit: us
         return GENERIC.to_string();
     }
     note
-}
-
-/// One-line reply for a read whose file tag is unchanged and whose lines an
-/// earlier read or search in this session already displayed. `mode: "full"`
-/// always re-sends the text. `shape` is `(signature, stripped, force_full)`.
-fn unchanged_reread_stub(
-    session: &Session,
-    path: &Path,
-    suffix: &PathSuffix,
-    shape: (bool, bool, bool),
-    spec: &crate::read::SeenSpec,
-) -> Option<String> {
-    let (signature, stripped, force_full) = shape;
-    if force_full || !should_record_edit_snapshot(path, suffix, signature, stripped, false) {
-        return None;
-    }
-    let tag = crate::read::unchanged_head_tag(session, path, spec)?;
-    let display = crate::format::display_path(path);
-    let target = match suffix {
-        PathSuffix::None => display.clone(),
-        PathSuffix::LineRange(a, b) => format!("{display}#{a}-{b}"),
-        PathSuffix::FromLine(n) => format!("{display}#{n}"),
-        PathSuffix::Heading(h) => format!("{display}#{h}"),
-        PathSuffix::Symbol(s) => format!("{display}#{s}"),
-    };
-    Some(format!(
-        "[{display}#{}] unchanged since your last read. To re-send: tilth_read(paths: [{}], mode: \"full\")",
-        crate::edit::tag::format_tag(tag),
-        serde_json::Value::String(target)
-    ))
 }
 
 /// Resolve a single path+suffix to its read output plus the [`SeenSpec`] the
@@ -2743,7 +2676,7 @@ mod tests {
     }
 
     fn is_stub(out: &str) -> bool {
-        out.contains("unchanged since your last read")
+        out.contains("unchanged")
     }
 
     fn last_shown_line(out: &str) -> u32 {
@@ -2751,6 +2684,44 @@ mod tests {
             .filter_map(|l| l.split_once(':').and_then(|(n, _)| n.parse::<u32>().ok()))
             .next_back()
             .unwrap_or_else(|| panic!("no numbered lines in: {}", &out[..out.len().min(1500)]))
+    }
+
+    /// The server cannot tell which agent context sent a call, so a path that
+    /// one context displayed must still reach a second context in full.
+    #[test]
+    fn reread_of_a_path_another_context_displayed_sends_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), numbered_source(30)).unwrap();
+        let (session, cache) = services();
+
+        for paths in [&["a.rs"][..], &["a.rs#3-9"], &["a.rs", "a.rs#2-3"]] {
+            let first = read_paths(&session, &cache, dir.path(), paths);
+            let second = read_paths(&session, &cache, dir.path(), paths);
+            assert!(first.contains("value_5 ="), "{first}");
+            assert!(!is_stub(&second), "{paths:?}: {second}");
+            assert!(second.contains("value_5 ="), "{paths:?}: {second}");
+        }
+    }
+
+    /// The `if_modified_since` stub names the same call without the
+    /// timestamp, so a resend returns the view the caller asked for.
+    #[test]
+    fn if_modified_since_stub_names_the_original_call() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), numbered_source(30)).unwrap();
+        let (session, cache) = services();
+        let args = serde_json::json!({
+            "paths": ["a.rs#3-9"],
+            "if_modified_since": "2099-01-01T00:00:00Z",
+            "cwd": dir.path().to_str().unwrap()
+        });
+        let out = tool_read(&args, &cache, &session).unwrap();
+        assert!(!out.contains("value_5 ="), "{out}");
+        assert!(
+            out.contains("(unchanged @ 2099-01-01T00:00:00Z). To re-send, repeat the call without if_modified_since."),
+            "{out}"
+        );
+        assert!(!out.contains("mode"), "{out}");
     }
 
     #[test]
@@ -2811,7 +2782,7 @@ mod tests {
         let clipped = read_paths(&session, &cache, dir.path(), &["big.rs#1-3000"]);
         let shown = last_shown_line(&clipped);
         let small = read_paths(&session, &cache, dir.path(), &["big.rs#2-4"]);
-        assert!(small.contains("value_3 =") || is_stub(&small), "{small}");
+        assert!(small.contains("value_3 ="), "{small}");
         let tail = format!("big.rs#{}-{}", shown + 1, shown + 5);
         let out = read_paths(&session, &cache, dir.path(), &[tail.as_str()]);
         assert!(!is_stub(&out), "hidden lines were never shown: {out}");
@@ -2842,7 +2813,8 @@ mod tests {
         let head = session.snapshots().head(&two).unwrap();
         assert_eq!(head.first_unseen_anchor(1..=600), Some(shown + 1));
         let again = read_paths(&session, &cache, dir.path(), &["one.rs#1-600"]);
-        assert!(is_stub(&again), "fully shown file stays a stub: {again}");
+        assert!(!is_stub(&again), "a re-read sends the text: {again}");
+        assert!(again.contains("value_2 ="), "{again}");
         let tail = format!("two.rs#{}-{}", shown + 1, shown + 3);
         let rest = read_paths(&session, &cache, dir.path(), &[tail.as_str()]);
         assert!(!is_stub(&rest), "{rest}");

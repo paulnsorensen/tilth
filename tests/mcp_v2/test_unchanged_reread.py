@@ -1,4 +1,10 @@
-"""An unchanged re-read in one session returns a one-line stub, not the text."""
+"""A re-read returns the text; only a caller's `if_modified_since` returns a stub.
+
+One server serves every agent context of a session (a parent and its
+subagents), and a call names no context. A stub keyed on what the server
+displayed can reach a context that never got the text, so only the caller's
+own timestamp can make a read a stub.
+"""
 import json
 import re
 import tempfile
@@ -13,16 +19,13 @@ def setUpModule():
 
 
 SOURCE = "".join(f"let value_{i} = {i};\n" for i in range(30))
+FUTURE = "2099-01-01T00:00:00Z"
 
 
-def stub(target):
+def since_stub(target):
     return re.compile(
-        r"^\[a\.rs#[0-9A-F]{4}\] unchanged since your last read\. "
-        r"To re-send: tilth_read\(paths: \[\"" + re.escape(target) + r"\"\], mode: \"full\"\)(\n|$)")
-
-
-STUB = stub("a.rs")
-SECTION_STUB = stub("a.rs#3-4")
+        r"^# " + re.escape(target) + r" \(unchanged @ " + re.escape(FUTURE)
+        + r"\)\. To re-send, repeat the call without if_modified_since\.$", re.M)
 
 
 class UnchangedReread(unittest.TestCase):
@@ -42,50 +45,47 @@ class UnchangedReread(unittest.TestCase):
         return [harness.tool_result_text(result.response_by_id(i))
                 for i in range(2, 2 + len(calls))]
 
-    def test_second_whole_read_is_a_stub(self):
+    # The second call stands for a subagent: it shares the server with the
+    # context that made the first call, but it never got that response.
+    def test_path_shown_only_to_another_context_is_sent_in_full(self):
         first, second = self.reads({"paths": ["a.rs"]}, {"paths": ["a.rs"]})
         self.assertIn("value_29", first)
-        self.assertRegex(second, STUB)
-        self.assertNotIn("value_29", second)
+        self.assertIn("value_29", second)
+        self.assertNotIn("unchanged", second)
 
-    def test_section_stub_names_the_section_call(self):
+    def test_section_shown_only_to_another_context_is_sent_in_full(self):
         _, second = self.reads({"paths": ["a.rs#2-5"]}, {"paths": ["a.rs#3-4"]})
-        self.assertRegex(second, SECTION_STUB)
+        self.assertIn("value_3 = 3", second)
+        self.assertNotIn("unchanged", second)
 
-    def test_named_call_resends_only_the_section(self):
-        _, _, third = self.reads(
-            {"paths": ["a.rs#2-5"]},
-            {"paths": ["a.rs#3-4"]},
-            {"paths": ["a.rs#3-4"], "mode": "full"})
-        self.assertIn("value_3 = 3", third)
-        self.assertNotIn("value_29", third)
-        self.assertNotIn("unchanged since", third)
-
-    def test_second_section_read_is_a_stub(self):
-        first, second = self.reads({"paths": ["a.rs#2-5"]}, {"paths": ["a.rs#3-4"]})
-        self.assertIn("value_2", first)
-        self.assertRegex(second, SECTION_STUB)
-
-    def test_unseen_lines_are_still_sent(self):
-        _, second = self.reads({"paths": ["a.rs#2-5"]}, {"paths": ["a.rs#2-9"]})
-        self.assertIn("value_8", second)
-
-    def test_mode_full_resends_the_text(self):
-        _, second = self.reads(
-            {"paths": ["a.rs"]}, {"paths": ["a.rs"], "mode": "full"})
+    def test_batch_shown_only_to_another_context_is_sent_in_full(self):
+        _, second = self.reads({"paths": ["a.rs"]}, {"paths": ["a.rs", "a.rs#2-3"]})
         self.assertIn("value_29", second)
+        self.assertNotIn("unchanged", second)
 
-    def test_batched_reread_is_a_stub(self):
-        first, second = self.reads({"paths": ["a.rs"]}, {"paths": ["a.rs", "a.rs#2-3"]})
-        self.assertIn("value_29", first)
-        self.assertNotIn("value_29", second)
-        self.assertIn("unchanged since your last read", second)
-
-    def test_truncated_read_is_not_a_stub_later(self):
+    def test_lines_shown_before_a_cut_are_sent_again(self):
+        big = Path(self.cwd) / "big.rs"
+        big.write_text("".join(f"let value_{i} = {i};\n" for i in range(2500)))
         _, second = self.reads(
-            {"paths": ["a.rs#1-30"], "budget": 1}, {"paths": ["a.rs#1-30"]})
-        self.assertIn("value_29", second)
-        self.assertNotIn("unchanged since", second)
+            {"paths": ["big.rs"], "mode": "full", "budget": 100000},
+            {"paths": ["big.rs#10-20"]})
+        self.assertIn("value_15 = 15", second)
+        self.assertNotIn("unchanged", second)
+
+    def test_if_modified_since_stub_names_the_original_call(self):
+        whole, section = self.reads(
+            {"paths": ["a.rs"], "if_modified_since": FUTURE},
+            {"paths": ["a.rs#3-4"], "if_modified_since": FUTURE})
+        for text in (whole, section):
+            self.assertRegex(text, since_stub("a.rs"))
+            self.assertNotIn("value_3 = 3", text)
+            self.assertNotIn("mode", text)
+
+    def test_batched_if_modified_since_stub_names_the_original_call(self):
+        (text,) = self.reads({"paths": ["a.rs", "a.rs#2-3"], "if_modified_since": FUTURE})
+        self.assertRegex(text, since_stub("a.rs"))
+        self.assertNotIn("value_2 = 2", text)
+        self.assertNotIn("mode", text)
 
     def test_changed_file_sends_the_text(self):
         requests = [
@@ -102,7 +102,7 @@ class UnchangedReread(unittest.TestCase):
         responses = harness.run_mcp([], requests)
         third = harness.tool_result_text(responses.response_by_id(4))
         self.assertIn("value_3 = 33", third)
-        self.assertNotIn("unchanged since", third)
+        self.assertNotIn("unchanged", third)
 
     def test_oversized_read_is_not_a_stub_later(self):
         big = Path(self.cwd) / "big.rs"
@@ -113,19 +113,11 @@ class UnchangedReread(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(first)) - 2, 40000)
         self.assertRegex(first, r'Next: tilth_read\(paths: \["big\.rs#\d+"\]\)')
         self.assertIn("value_2400 = 2400", second)
-        self.assertNotIn("unchanged since", second)
-
-    def test_lines_shown_before_the_cut_stay_a_stub(self):
-        big = Path(self.cwd) / "big.rs"
-        big.write_text("".join(f"let value_{i} = {i};\n" for i in range(2500)))
-        _, second = self.reads(
-            {"paths": ["big.rs"], "mode": "full", "budget": 100000},
-            {"paths": ["big.rs#10-20"]})
-        self.assertIn("unchanged since", second)
+        self.assertNotIn("unchanged", second)
 
 
 class ClippedSearchThenRead(unittest.TestCase):
-    """A search that the budget clipped must not make a later read a stub."""
+    """A read after a search sends its text, whatever the search showed."""
 
     NAMES = [f"f{i:02d}" for i in range(30)]
 
@@ -146,18 +138,17 @@ class ClippedSearchThenRead(unittest.TestCase):
         return [harness.tool_result_text(result.response_by_id(i))
                 for i in range(2, 2 + len(calls))]
 
-    def test_only_lines_the_clipped_search_showed_become_stubs(self):
+    def test_reads_after_a_search_send_the_text(self):
         search = ("tilth_search", {"queries": [{"query": "value_3"}], "budget": 380})
         reads = [("tilth_read", {"paths": [f"{name}.rs#4-4"]}) for name in self.NAMES]
         first, *texts = self.run_calls([search, *reads])
         preview = json.loads(first)["results"][0]["preview"]
         shown = {name for name in self.NAMES
                  if re.search(rf"### {name}\.rs#[0-9A-F]{{4}}:4 \[usage\]\n-> \[4\]", preview)}
-        stubbed = {name for name, text in zip(self.NAMES, texts)
-                   if text.startswith(f"[{name}.rs#") and "unchanged since" in text[:120]}
-        self.assertTrue(shown, "the clipped search should still show some matches")
-        self.assertLess(len(shown), 10, "the budget should clip some of the 10 matches")
-        self.assertEqual(stubbed, shown)
+        self.assertTrue(shown, "the search should show some matches")
+        for name, text in zip(self.NAMES, texts):
+            self.assertIn("4:let value_3 =", text, name)
+            self.assertNotIn("unchanged", text, name)
 
 if __name__ == "__main__":
     unittest.main()

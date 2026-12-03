@@ -165,10 +165,12 @@ pub fn file_changed_since(path: &Path, since: SystemTime) -> bool {
     }
 }
 
-/// `(unchanged @ <ts>)` stub for a single path.
+/// `(unchanged @ <ts>)` stub for a single path. The caller's own
+/// `if_modified_since` asserts that it holds the text, so the stub names the
+/// same call without the timestamp as the resend.
 pub fn unchanged_stub(path: &Path, since: SystemTime) -> String {
     format!(
-        "# {} (unchanged @ {})",
+        "# {} (unchanged @ {}). To re-send, repeat the call without if_modified_since.",
         crate::format::display_path(path),
         iso_ts(since)
     )
