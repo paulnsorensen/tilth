@@ -465,31 +465,94 @@ pub(crate) fn current_match_ranges(path: &Path, text: &str, ops: &[Op]) -> Vec<(
     merge_ranges(ranges)
 }
 
-/// The line spans in `text` that the `replace_text` and `rewrite` ops of `ops`
-/// match, merged for one batched `tilth_read`. `None` when an op matches
-/// nothing, or matches more than once without `all`/`count`: then no span
-/// says where the agent should look.
-pub(crate) fn text_op_ranges(path: &Path, text: &str, ops: &[Op]) -> Option<Vec<(u32, u32)>> {
+/// The read that a tagless `replace_text`/`rewrite` section needs before it can
+/// apply under a tag. See [`tagless_read`].
+pub(crate) struct TaglessRead {
+    /// Line spans to read, merged. Empty means read the whole file.
+    pub ranges: Vec<(u32, u32)>,
+    /// Every text op matched as the op asks, so the section can apply
+    /// unchanged under the tag. `false` means the agent must fix an op first.
+    pub matched: bool,
+}
+
+/// The lines one batched `tilth_read` must display before `ops` can apply
+/// under its tag: every `replace_text` and `rewrite` match, and every line,
+/// insert, and block op anchor. When a text op does not match as it asks (an
+/// ambiguous match or a wrong `count`), the spans are all its current matches,
+/// so the agent can fix the op. The whole file is named when an op matches
+/// nothing, or when a line op anchors past the last line: a range read cannot
+/// show the empty row after a final newline, but a whole-file read can.
+pub(crate) fn tagless_read(path: &Path, text: &str, ops: &[Op]) -> TaglessRead {
+    use super::apply::LineOp;
+    use super::parser::Cursor;
+
     let lines = NewlineIndex::new(text);
-    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let last = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+    let mut ranges = Vec::new();
+    let mut matched = true;
+    let mut whole = false;
     for op in ops {
-        match op {
-            Op::TextSwap { old, .. } => {
-                let (start, end, _) = match_text_span(text, old).ok()?;
-                spans.push((start, end));
+        let spans = match op {
+            Op::TextSwap { old, .. } => match_text_span(text, old)
+                .map(|(start, end, _)| vec![(start, end)])
+                .or_else(|_| {
+                    matched = false;
+                    find_all_text_spans(text, old, None)
+                }),
+            Op::TextSwapAll { old, count, .. } => {
+                find_all_text_spans(text, old, *count).or_else(|_| {
+                    matched = false;
+                    find_all_text_spans(text, old, None)
+                })
             }
-            Op::TextSwapAll { old, .. } => spans.extend(find_all_text_spans(text, old, None).ok()?),
-            Op::Rewrite { pattern, .. } => {
-                spans.extend(rewrite_match_spans(path, text, pattern, None).ok()?);
-            }
-            _ => {}
+            Op::Rewrite { pattern, count, .. } => rewrite_match_spans(path, text, pattern, *count)
+                .or_else(|_| {
+                    matched = false;
+                    rewrite_match_spans(path, text, pattern, None)
+                }),
+            _ => continue,
+        };
+        match spans {
+            Ok(spans) => ranges.extend(
+                spans
+                    .into_iter()
+                    .map(|(start, end)| lines.content_line_span(start, end)),
+            ),
+            Err(_) => whole = true,
         }
     }
-    let ranges = spans
-        .into_iter()
-        .map(|(start, end)| lines.content_line_span(start, end))
-        .collect();
-    Some(merge_ranges(ranges))
+    // The seen-lines gate also checks the anchors of a mixed section's line
+    // ops. Take each op's endpoints, not every line between them, so a huge
+    // range costs nothing here. A lowering failure adds nothing: the tagged
+    // resend reports the real error.
+    let non_text: Vec<Op> = ops.iter().filter(|o| !is_text_swap(o)).cloned().collect();
+    if let Ok(lowered) = lower_ops(path, text, &non_text) {
+        for op in &lowered.line_ops {
+            let (lo, hi) = match op {
+                LineOp::Swap { start, end, .. } | LineOp::Del { start, end } => {
+                    ((*start).min(*end), (*start).max(*end))
+                }
+                LineOp::Ins {
+                    cursor: Cursor::Pre(line) | Cursor::Post(line),
+                    ..
+                } => (*line, *line),
+                LineOp::Ins { .. } => continue,
+            };
+            if hi > last {
+                whole = true;
+            } else {
+                ranges.push((lo, hi));
+            }
+        }
+    }
+    TaglessRead {
+        ranges: if whole {
+            Vec::new()
+        } else {
+            merge_ranges(ranges)
+        },
+        matched,
+    }
 }
 
 fn is_text_swap(op: &Op) -> bool {
