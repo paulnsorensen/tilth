@@ -51,7 +51,7 @@ class ReadProvenance(unittest.TestCase):
         reread = harness.tools_call_request(
             3, "tilth_read", {"cwd": self.cwd, "paths": ["a.rs#43-43"]})
         text = harness.tool_result_text(self.session(reread).response_by_id(3))
-        self.assertNotIn("unchanged since", text)
+        self.assertNotIn("unchanged", text)
         self.assertIn("value_43 = 43", text)
 
 
