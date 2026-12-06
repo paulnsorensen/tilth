@@ -512,11 +512,14 @@ fn check_strict_anchors(
     let Ok(lowered) = lower_ops(path, &snapshot.text, &non_text) else {
         return Ok(());
     };
-    // A read displays lines 1..=last only, so no re-read can show a later line.
+    // A range read displays lines 1..=last only, so no re-read can show a later
+    // line. A whole-file read also shows and records the empty row after a
+    // final newline, and `apply_line_ops` accepts that row, so a seen row
+    // past `last` stays editable.
     let last = u32::try_from(snapshot.text.lines().count()).unwrap_or(u32::MAX);
     let beyond = anchor_lines(&lowered.line_ops)
         .into_iter()
-        .filter(|&line| line > last)
+        .filter(|&line| line > last && !snapshot.seen_lines.contains(&line))
         .max();
     if let (PastEnd::Named, Some(line)) = (past_end, beyond) {
         return Err(MismatchError::PastEnd {

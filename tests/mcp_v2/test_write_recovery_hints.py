@@ -75,6 +75,21 @@ class RecoveryHints(unittest.TestCase):
             "ops": [{"op": "replace", "start": 1, "end": 31, "content": "new\n"}]}]))
         self.assertEqual((self.root / "f.md").read_text(), "new\n")
 
+    def test_whole_read_empty_last_row_stays_editable(self):
+        # A whole-file read shows and records the empty row after the final
+        # newline, so a line op on that row applies, as it did before.
+        cases = [
+            ({"op": "insert_before", "line": 4, "content": "d\n"}, "a\nb\nc\nd\n"),
+            ({"op": "replace", "start": 4, "end": 4, "content": "d\n"}, "a\nb\nc\nd"),
+        ]
+        for op, want in cases:
+            with self.subTest(op=op["op"]):
+                (self.root / "f.txt").write_text("a\nb\nc\n")
+                tag = self.read_tag("f.txt")
+                self.applied(self.call("tilth_write", edits=[
+                    {"path": "f.txt", "tag": tag, "ops": [op]}]))
+                self.assertEqual((self.root / "f.txt").read_text(), want)
+
     def test_long_unseen_line_op_applies_on_the_next_call(self):
         (self.root / "f.txt").write_text(BODY)
         tag = self.read_tag("f.txt#1-5")
