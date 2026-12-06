@@ -25,8 +25,8 @@ use crate::edit::json::{lower_edits, teaching_error_for_string};
 use crate::edit::mismatch::MismatchError;
 use crate::edit::parser::{Cursor, Op, Section};
 use crate::edit::recovery::{
-    check_seen_lines, current_match_ranges, gated_apply, text_op_ranges, try_recover,
-    unseen_anchor_lines, unseen_match_spans, EditError,
+    check_seen_lines, current_match_ranges, gated_apply, tagless_read, try_recover,
+    unseen_anchor_lines, unseen_match_spans, EditError, TaglessRead,
 };
 use crate::edit::snapshots::{Snapshot, SnapshotStore};
 use crate::edit::tag::{compute_file_hash, format_header};
@@ -618,38 +618,40 @@ fn resolve_edit(
 /// snapshot of the live file could fill. It names the `tilth_read` call that
 /// displays every line the section touches, so the agent reads once and
 /// resends the section with the tag that read prints. When a text op does not
-/// match as asked, a new tag cannot help, so it names the whole-file read and
-/// asks for a fix. A file that `.tilthignore` denies gets one fixed message,
-/// so the refusal does not tell whether or where the text occurs.
+/// match as it asks, a new tag cannot help, so it asks for a fix. A file that
+/// `.tilthignore` denies gets one fixed message, so the refusal does not tell
+/// whether or where the text occurs.
 fn tagless_text_error(path: &Path, live: &str, ops: &[Op]) -> TilthError {
     let p = crate::format::display_path(path);
-    let ranges = if crate::read::tilthignore_denies(path) {
-        Some(Vec::new())
+    let hint = if crate::read::tilthignore_denies(path) {
+        TaglessRead {
+            ranges: Vec::new(),
+            matched: true,
+        }
     } else {
-        text_op_ranges(path, live, ops)
+        tagless_read(path, live, ops)
     };
-    let (paths, then) = match ranges {
-        Some(ranges) if !ranges.is_empty() => (
-            ranges
-                .iter()
-                .map(|(lo, hi)| format!("{p}#{lo}-{hi}"))
-                .collect(),
-            "resend this section with the tag that read prints",
-        ),
-        Some(_) => (
-            vec![p.clone()],
-            "resend this section with the tag that read prints",
-        ),
-        None => (
-            vec![p.clone()],
-            "fix each replace_text/rewrite op so it matches the file as asked, and send \
-             the section with the tag that read prints",
-        ),
+    // A bare read of a large code file returns an outline with no tag, so the
+    // whole-file hint asks for mode "full".
+    let read = if hint.ranges.is_empty() {
+        format!("{} with mode \"full\"", serde_json::Value::from(vec![p]))
+    } else {
+        let paths: Vec<String> = hint
+            .ranges
+            .iter()
+            .map(|(lo, hi)| format!("{p}#{lo}-{hi}"))
+            .collect();
+        serde_json::Value::from(paths).to_string()
     };
-    let paths = serde_json::Value::from(paths);
+    let then = if hint.matched {
+        "resend this section with the tag that read prints"
+    } else {
+        "fix each replace_text/rewrite op so it matches the file as asked, and send the \
+         section with the tag that read prints"
+    };
     TilthError::EditRejected(format!(
         "replace_text/rewrite requires the [path#TAG] from a tilth_read or tilth_search \
-         result, and this section has no tag. Call tilth_read paths {paths}, then {then}. \
+         result, and this section has no tag. Call tilth_read paths {read}, then {then}. \
          A file over the tag cap prints no tag; use line ops there."
     ))
 }
