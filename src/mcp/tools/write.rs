@@ -616,23 +616,41 @@ fn resolve_edit(
 
 /// The refusal for a tagless `replace_text` or `rewrite` section that no
 /// snapshot of the live file could fill. It names the `tilth_read` call that
-/// displays every match, or the whole file when an op matches nothing, so the
-/// agent reads once and resends the section with the tag that read prints.
+/// displays every line the section touches, so the agent reads once and
+/// resends the section with the tag that read prints. When a text op does not
+/// match as asked, a new tag cannot help, so it names the whole-file read and
+/// asks for a fix. A file that `.tilthignore` denies gets one fixed message,
+/// so the refusal does not tell whether or where the text occurs.
 fn tagless_text_error(path: &Path, live: &str, ops: &[Op]) -> TilthError {
     let p = crate::format::display_path(path);
-    let paths: Vec<String> = match text_op_ranges(path, live, ops) {
-        Some(ranges) if !ranges.is_empty() => ranges
-            .iter()
-            .map(|(lo, hi)| format!("{p}#{lo}-{hi}"))
-            .collect(),
-        _ => vec![p.clone()],
+    let ranges = if crate::read::tilthignore_denies(path) {
+        Some(Vec::new())
+    } else {
+        text_op_ranges(path, live, ops)
+    };
+    let (paths, then) = match ranges {
+        Some(ranges) if !ranges.is_empty() => (
+            ranges
+                .iter()
+                .map(|(lo, hi)| format!("{p}#{lo}-{hi}"))
+                .collect(),
+            "resend this section with the tag that read prints",
+        ),
+        Some(_) => (
+            vec![p.clone()],
+            "resend this section with the tag that read prints",
+        ),
+        None => (
+            vec![p.clone()],
+            "fix each replace_text/rewrite op so it matches the file as asked, and send \
+             the section with the tag that read prints",
+        ),
     };
     let paths = serde_json::Value::from(paths);
     TilthError::EditRejected(format!(
         "replace_text/rewrite requires the [path#TAG] from a tilth_read or tilth_search \
-         result, and this section has no tag. Call tilth_read paths {paths}, then resend \
-         this section with the tag that read prints. A file over the tag cap prints no \
-         tag; use line ops there."
+         result, and this section has no tag. Call tilth_read paths {paths}, then {then}. \
+         A file over the tag cap prints no tag; use line ops there."
     ))
 }
 

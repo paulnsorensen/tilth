@@ -124,6 +124,41 @@ class RecoveryHints(unittest.TestCase):
         text = self.refused(self.call("tilth_write", edits=[{
             "path": "f.txt", "ops": [{"op": "replace_text", "old": "absent", "new": "X"}]}]))
         self.assertEqual(json.loads(READ_PATHS.search(text).group(1)), ["f.txt"])
+        # A new tag cannot make the text match, so the hint asks for a fix.
+        self.assertIn("fix", text)
+        self.assertNotIn("resend this section", text)
+
+    def test_tagless_replace_text_with_a_wrong_count_asks_for_a_fix(self):
+        (self.root / "f.txt").write_text(BODY)
+        text = self.refused(self.call("tilth_write", edits=[{"path": "f.txt", "ops": [
+            {"op": "replace_text", "old": "row-01", "new": "X", "count": 3}]}]))
+        self.assertEqual(json.loads(READ_PATHS.search(text).group(1)), ["f.txt"])
+        self.assertIn("fix", text)
+        self.assertNotIn("resend this section", text)
+
+    def test_tagless_mixed_section_names_the_line_op_lines_too(self):
+        (self.root / "f.txt").write_text(BODY)
+        section = {"path": "f.txt", "ops": [
+            {"op": "replace_text", "old": "row-010", "new": "X"},
+            {"op": "replace", "start": 80, "end": 81, "content": "Y\n"}]}
+        text = self.refused(self.call("tilth_write", edits=[section]))
+        paths = json.loads(READ_PATHS.search(text).group(1))
+        self.assertEqual(paths, ["f.txt#10-10", "f.txt#80-81"])
+        tag = self.read_tag(*paths)
+        self.applied(self.call("tilth_write", edits=[{**section, "tag": tag}]))
+        lines = BODY.replace("row-010", "X").splitlines(keepends=True)
+        self.assertEqual((self.root / "f.txt").read_text(),
+                         "".join(lines[:79]) + "Y\n" + "".join(lines[81:]))
+
+    def test_tagless_refusal_does_not_locate_text_in_a_denied_file(self):
+        (self.root / "f.txt").write_text(BODY)
+        (self.root / ".tilthignore").write_text("f.txt\n")
+        texts = [self.refused(self.call("tilth_write", edits=[{"path": "f.txt", "ops": [
+            {"op": "replace_text", "old": old, "new": "X"}]}]))
+            for old in ("row-015", "absent")]
+        # A match and a miss get the same refusal, so it reveals nothing.
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(json.loads(READ_PATHS.search(texts[0]).group(1)), ["f.txt"])
 
     def test_two_file_ops_in_one_section_name_the_json_ops(self):
         text = self.refused(self.call("tilth_write", edits=[{"path": "f.txt", "ops": [
@@ -131,6 +166,9 @@ class RecoveryHints(unittest.TestCase):
             {"op": "create_file", "content": ""}]}]))
         self.assertIn("create_file", text)
         self.assertNotIn("CREATE/REM", text)
+        # Splitting delete_file then move_file into two calls would delete the
+        # move source, so the hint asks for one intended file op.
+        self.assertNotIn("later call", text)
         self.assertFalse((self.root / "f.txt").exists())
 
 

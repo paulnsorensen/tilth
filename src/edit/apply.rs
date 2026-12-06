@@ -105,7 +105,7 @@ pub enum ApplyError {
     /// A file op (`create_file`/`delete_file`) combined with content ops, or
     /// more than one file op. The message names the JSON op names.
     #[error(
-        "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep one file op in this section and send the other ops in a later call"
+        "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep only the file op you intend and remove the ops it conflicts with"
     )]
     FileOpConflict,
     /// The requested text did not occur in the source.
@@ -1930,7 +1930,7 @@ mod tests {
         assert_eq!(err, ApplyError::FileOpConflict);
         assert_eq!(
             err.to_string(),
-            "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep one file op in this section and send the other ops in a later call"
+            "a section takes at most one create_file, delete_file, or move_file op, and create_file or delete_file takes no other op; keep only the file op you intend and remove the ops it conflicts with"
         );
     }
 

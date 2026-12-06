@@ -465,30 +465,44 @@ pub(crate) fn current_match_ranges(path: &Path, text: &str, ops: &[Op]) -> Vec<(
     merge_ranges(ranges)
 }
 
-/// The line spans in `text` that the `replace_text` and `rewrite` ops of `ops`
-/// match, merged for one batched `tilth_read`. `None` when an op matches
-/// nothing, or matches more than once without `all`/`count`: then no span
-/// says where the agent should look.
+/// The line spans in `text` that one batched `tilth_read` must display before
+/// `ops` can apply under its tag: every `replace_text` and `rewrite` match, and
+/// every line, insert, and block op anchor, merged. `None` when a text op
+/// fails to match as the op asks (no match, an ambiguous match, or a wrong
+/// `count`): a new tag cannot fix that, so no span says where to look.
 pub(crate) fn text_op_ranges(path: &Path, text: &str, ops: &[Op]) -> Option<Vec<(u32, u32)>> {
     let lines = NewlineIndex::new(text);
-    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut ranges = Vec::new();
     for op in ops {
-        match op {
+        let spans = match op {
             Op::TextSwap { old, .. } => {
                 let (start, end, _) = match_text_span(text, old).ok()?;
-                spans.push((start, end));
+                vec![(start, end)]
             }
-            Op::TextSwapAll { old, .. } => spans.extend(find_all_text_spans(text, old, None).ok()?),
-            Op::Rewrite { pattern, .. } => {
-                spans.extend(rewrite_match_spans(path, text, pattern, None).ok()?);
+            Op::TextSwapAll { old, count, .. } => find_all_text_spans(text, old, *count).ok()?,
+            Op::Rewrite { pattern, count, .. } => {
+                rewrite_match_spans(path, text, pattern, *count).ok()?
             }
-            _ => {}
+            _ => continue,
+        };
+        ranges.extend(
+            spans
+                .into_iter()
+                .map(|(start, end)| lines.content_line_span(start, end)),
+        );
+    }
+    // The seen-lines gate also checks the anchors of a mixed section's line
+    // ops, so the read must display them too. A lowering failure adds
+    // nothing: the tagged resend reports the real error.
+    let non_text: Vec<Op> = ops.iter().filter(|o| !is_text_swap(o)).cloned().collect();
+    if let Ok(lowered) = lower_ops(path, text, &non_text) {
+        for op in &lowered.line_ops {
+            let anchors = anchor_lines(std::slice::from_ref(op));
+            if let (Some(&lo), Some(&hi)) = (anchors.iter().min(), anchors.iter().max()) {
+                ranges.push((lo, hi));
+            }
         }
     }
-    let ranges = spans
-        .into_iter()
-        .map(|(start, end)| lines.content_line_span(start, end))
-        .collect();
     Some(merge_ranges(ranges))
 }
 
