@@ -287,7 +287,12 @@ fn render_read(
                         });
                     (b, crate::read::SeenSpec::Whole)
                 } else {
-                    read_single_with_suffix(path, suffix, signature, force_stripped, cache)
+                    match read_single_with_suffix(path, suffix, signature, force_stripped, cache) {
+                        Ok(view) => view,
+                        // Keep the diagnostic inline, but never count its quoted
+                        // query as numbered source from this file.
+                        Err(err) => return PerPath::Content(label, err, None, None),
+                    }
                 };
                 let next = shown_next(&spec, nexts.get(index));
                 let body = with_continuation(body, next);
@@ -503,9 +508,17 @@ fn render_read(
     // mode flags are dropped here in favor of the explicit slice the LLM asked for.
     if !matches!(suffix, PathSuffix::None) {
         session.record_read(&path);
-        let (body, spec) = read_single_with_suffix(&path, &suffix, force_signature, false, cache);
-        let next = shown_next(&spec, nexts.first());
         let mut meta = serde_json::Map::new();
+        let (body, spec) =
+            match read_single_with_suffix(&path, &suffix, force_signature, false, cache) {
+                Ok(view) => view,
+                Err(diagnostic) => {
+                    let error =
+                        finalize_parts(since.map(|_| now), meta, &diagnostic, budget, Vec::new());
+                    return Err(cap_rendered(error, call, cache).text);
+                }
+            };
+        let next = shown_next(&spec, nexts.first());
         if let Some(next) = next {
             meta.insert("next_view".into(), Value::String(next.request.clone()));
         }
@@ -840,12 +853,7 @@ fn tool_read_paths(
         .collect();
     let rendered = render_read(&call, cache, session, note_tokens, &nexts, batch)?;
     let _display_base = crate::format::set_display_base(call.cwd);
-    let ctx = CutCtx {
-        requests: &call.requests,
-        mode: call.mode,
-        cache,
-    };
-    let shown = cap_rendered(rendered, &ctx, HOST_VISIBLE_MAX - HOST_CAP_RESERVE);
+    let shown = cap_rendered(rendered, &call, cache);
     record_shown(session, &shown);
     Ok(shown.text)
 }
@@ -976,15 +984,21 @@ struct CutCtx<'a> {
 }
 
 /// Cut `rendered` at a line boundary so its JSON-escaped size stays within
-/// `ceiling`. A cut inside a construct moves back to the line before the
+/// the host limit. A cut inside a construct moves back to the line before the
 /// construct when the construct fits a response alone. A cut response ends
 /// with the exact `tilth_read` call that continues it. The returned spans
 /// stop at the cut.
-fn cap_rendered(rendered: Rendered, ctx: &CutCtx, ceiling: usize) -> Rendered {
+fn cap_rendered(rendered: Rendered, call: &ReadCall, cache: &OutlineCache) -> Rendered {
+    let ceiling = HOST_VISIBLE_MAX - HOST_CAP_RESERVE;
     let Rendered { text, parts } = rendered;
     if escaped_len(&text) <= ceiling {
         return Rendered { text, parts };
     }
+    let ctx = &CutCtx {
+        requests: &call.requests,
+        mode: call.mode,
+        cache,
+    };
     let limit = ceiling - CUT_NOTE_RESERVE;
     let mut kept_end = 0;
     let mut used = 0;
@@ -1138,14 +1152,15 @@ fn cut_note(text: &str, kept_end: usize, parts: &[Part], ctx: &CutCtx, limit: us
 /// (any explicit suffix wins); they are mutually exclusive — `signature` takes
 /// precedence if both happen to be set. The returned spec for a whole-file
 /// signature/stripped view is `Whole`, but those views never record (see
-/// [`should_record_edit_snapshot`]).
+/// [`should_record_edit_snapshot`]). A missing heading returns its diagnostic
+/// separately so only a batch can include it alongside successful reads.
 pub(crate) fn read_single_with_suffix(
     path: &Path,
     suffix: &PathSuffix,
     signature: bool,
     stripped: bool,
     cache: &OutlineCache,
-) -> (String, crate::read::SeenSpec) {
+) -> Result<(String, crate::read::SeenSpec), String> {
     use crate::read::SeenSpec;
     let render_err = |e: crate::error::TilthError| {
         format!("# {}\nerror: {}", crate::format::display_path(path), e)
@@ -1154,16 +1169,22 @@ pub(crate) fn read_single_with_suffix(
     // stubs and never marks a line seen.
     if let Some((s, e)) = suffix_span(path, suffix, || count_lines(path), cache) {
         let range = format!("{s}-{e}");
-        return match crate::read::read_ranges(path, &[range.as_str()], true) {
+        let view = match crate::read::read_ranges(path, &[range.as_str()], true) {
             Ok(body) => (body, SeenSpec::Ranges(vec![(s, e)])),
             Err(err) => (render_err(err), SeenSpec::Ranges(Vec::new())),
         };
+        return Ok(view);
     }
-    match suffix {
+    Ok(match suffix {
         PathSuffix::Heading(h) => {
-            // An absent heading reads the raw anchor to surface the error.
-            let body =
-                crate::read::read_ranges(path, &[h.as_str()], true).unwrap_or_else(render_err);
+            // Reuse the raw anchor's diagnostic, including nearby headings.
+            let body = match crate::read::read_ranges(path, &[h.as_str()], true) {
+                Err(err @ crate::error::TilthError::InvalidQuery { .. }) => {
+                    return Err(render_err(err));
+                }
+                Ok(body) => body,
+                Err(err) => render_err(err),
+            };
             (body, SeenSpec::Ranges(Vec::new()))
         }
         PathSuffix::Symbol(name) => (
@@ -1185,19 +1206,19 @@ pub(crate) fn read_single_with_suffix(
                 // not emitted for multi-file responses.
                 let body =
                     read_signature_file(path, cache).map_or_else(render_err, |(body, _)| body);
-                return (body, SeenSpec::Whole);
+                return Ok((body, SeenSpec::Whole));
             }
             if stripped {
                 let body =
                     read_stripped_file(path, cache).map_or_else(render_err, |(body, _, _)| body);
-                return (body, SeenSpec::Whole);
+                return Ok((body, SeenSpec::Whole));
             }
             match crate::read::read_file(path, None, false, cache, true) {
                 Ok(body) => (body, SeenSpec::Whole),
                 Err(err) => (render_err(err), SeenSpec::Ranges(Vec::new())),
             }
         }
-    }
+    })
 }
 
 /// Whether an edit-mode read of `path` with `suffix` should record a
@@ -2271,10 +2292,7 @@ mod tests {
         );
     }
 
-    /// A markdown `#heading` edit-mode read records only the heading's section
-    /// as seen (not the whole file): a tag-matched edit inside that section
-    /// applies, but one anchored on a line in a different, never-displayed
-    /// section is rejected by the seen-lines gate.
+    /// A missing heading must neither extend nor discard an earlier section read.
     #[test]
     fn heading_read_gates_edit_to_displayed_section() {
         use crate::index::bloom::BloomFilterCache;
@@ -2289,18 +2307,28 @@ mod tests {
         let cwd = root.to_str().unwrap();
 
         // Heading read displays only Section A (lines 1-4).
-        let out = tool_read(
-            &serde_json::json!({"paths": [format!("{}#{}", p.display(), "# Section A")], "cwd": cwd}),
+        let out = read_paths(&session, &cache, root, &["doc.md## Section A"]);
+        let tag = crate::edit::tag::format_tag(crate::edit::tag::compute_file_hash(content));
+        assert!(out.contains(&format!("[doc.md#{tag}]")), "{out}");
+        assert!(out.contains("2:alpha"), "{out}");
+        assert!(!out.contains("6:beta"), "{out}");
+        assert_eq!(session.take_unsaved_seen().len(), 1);
+
+        let err = tool_read(
+            &serde_json::json!({"paths": ["doc.md## Missing"], "cwd": cwd}),
             &cache,
             &session,
         )
-        .expect("heading read");
+        .expect_err("a single missing heading must signal isError");
+        assert!(err.contains("# Missing"), "{err}");
+        assert!(err.contains("heading not found in file"), "{err}");
+        assert!(err.contains("Closest matches:"), "{err}");
         assert!(
-            out.contains("alpha"),
-            "heading read must display Section A, got:\n{out}"
+            err.contains("# Section A") && err.contains("# Section B"),
+            "{err}"
         );
-
-        let tag = crate::edit::tag::format_tag(crate::edit::tag::compute_file_hash(content));
+        assert_eq!(session.take_unsaved_seen(), []);
+        assert_eq!(seen(&session, &p, 8), [1, 2, 3, 4]);
         let bloom = Arc::new(BloomFilterCache::new());
 
         // Edit on line 6 (inside Section B, never displayed) is rejected.
@@ -2339,6 +2367,26 @@ mod tests {
             std::fs::read_to_string(&p).unwrap(),
             "# Section A\nALPHA\nmore a\n\n# Section B\nbeta\nmore b\n"
         );
+    }
+
+    #[test]
+    fn mixed_heading_batch_records_only_the_matching_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, "# Section A\nalpha\n# Section B\nbeta\n").unwrap();
+        let (session, cache) = services();
+
+        // A diagnostic can echo a line that looks like numbered source.
+        let out = read_paths(
+            &session,
+            &cache,
+            dir.path(),
+            &["doc.md## Section A", "doc.md## Missing\n4:beta"],
+        );
+        assert!(out.contains("2:alpha"), "{out}");
+        assert!(out.contains("heading not found in file"), "{out}");
+        assert!(out.contains("Closest matches:"), "{out}");
+        assert_eq!(seen(&session, &path, 5), [1, 2]);
     }
 
     /// Same defect on the multi-path branch: an outlined file in a batch read
@@ -2744,10 +2792,16 @@ mod tests {
         let (session, cache) = services();
         read_paths(&session, &cache, dir.path(), &["a.rs"]);
 
-        for spec in ["a.rs#nope", "a.rs### Missing"] {
-            let out = read_paths(&session, &cache, dir.path(), &[spec]);
-            assert!(!is_stub(&out), "{spec} must report its error: {out}");
-            assert!(out.contains("error"), "{spec}: {out}");
+        let symbol = read_paths(&session, &cache, dir.path(), &["a.rs#nope"]);
+        let heading = tool_read(
+            &serde_json::json!({"paths": ["a.rs### Missing"], "cwd": dir.path()}),
+            &cache,
+            &session,
+        )
+        .expect_err("missing heading after a full read");
+        for out in [symbol, heading] {
+            assert!(!is_stub(&out), "must report the error: {out}");
+            assert!(out.contains("error"), "{out}");
         }
     }
 
