@@ -10,7 +10,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One nightly run at a time; a newer push cancels an in-flight build.
+# One nightly run at a time; a newer push cancels an in-flight build. A
+# cancelled run never touches the release: only the final `release` job
+# replaces it, after every build succeeded and every file was verified.
 concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: true
@@ -23,29 +25,11 @@ env:
   NIGHTLY_TAG: nightly
 
 jobs:
-  # Recreate the rolling prerelease first so the matrix jobs only upload assets
-  # (race-free: the release exists before any build finishes).
-  prepare-release:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # ratchet:actions/checkout@v7
-      - name: Refresh nightly prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete "$NIGHTLY_TAG" --yes --cleanup-tag || true
-          gh release create "$NIGHTLY_TAG" \
-            --target "$GITHUB_SHA" \
-            --title "nightly (main)" \
-            --notes "Rolling build of main @ ${GITHUB_SHA}. Prerelease — not a stable version." \
-            --prerelease
-
+  # Builds keep their archives as workflow artifacts. They never write to the
+  # release, so a failed or cancelled build leaves the previous one in place.
   build:
-    needs: prepare-release
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +64,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # ratchet:actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # ratchet:dtolnay/rust-toolchain@stable
         with:
@@ -136,45 +122,91 @@ jobs:
             fi
           done
 
-      - name: Upload asset to nightly release
-        shell: bash
+      - name: Keep archive and checksum as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # ratchet:actions/upload-artifact@v7.0.2
+        with:
+          name: nightly-${{ matrix.target }}
+          path: tilth-${{ matrix.target }}.*
+          if-no-files-found: error
+          retention-days: 3
+
+  # Runs only when all five builds succeeded. Verifies the ten files, stages
+  # them on a draft release, and only then swaps the draft in as `nightly`.
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # ratchet:actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # ratchet:actions/download-artifact@v8.0.2
+        with:
+          pattern: nightly-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all archives and checksums
+        run: python3 scripts/verify_nightly_assets.py dist
+
+      - name: Stage, check, and publish the nightly release
         env:
           GH_TOKEN: ${{ github.token }}
+          STAGING_TAG: nightly-staging-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          # Each runner produces exactly one artifact (unix → tar.gz, windows → zip);
-          # upload whichever exists. Use `if` (not `[ -f ] && …`) so the loop's
-          # final iteration on the absent extension exits 0 instead of failing
-          # the step.
-          # Retry each upload: a single transient api.github.com blip on one
-          # matrix runner must not fail the whole rolling nightly.
-          upload() {
-            local attempts=5
-            for attempt in $(seq 1 "$attempts"); do
-              if gh release upload "$NIGHTLY_TAG" "$1" --clobber; then
-                return 0
-              fi
-              if [ "$attempt" -lt "$attempts" ]; then
-                echo "upload of $1 failed (attempt $attempt); retrying in $((attempt * 10))s" >&2
-                sleep $((attempt * 10))
-              fi
+          set -euo pipefail
+          # Drop drafts that an earlier failed or cancelled run left behind.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft and (.tag_name | startswith("nightly-staging-"))) | .id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
             done
-            echo "upload of $1 failed after $attempts attempts" >&2
-            return 1
-          }
-          for f in tilth-${{ matrix.target }}.tar.gz tilth-${{ matrix.target }}.zip tilth-${{ matrix.target }}.tar.gz.sha256 tilth-${{ matrix.target }}.zip.sha256; do
-            if [ -f "$f" ]; then
-              upload "$f"
+
+          # A draft creates no tag and no public download URLs, so the live
+          # release stays untouched while the assets upload.
+          gh release create "$STAGING_TAG" dist/* \
+            --draft \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "nightly (main)" \
+            --notes "Rolling build of main @ ${GITHUB_SHA}. Prerelease — not a stable version."
+
+          # Confirm the draft holds every file at its built size before the swap.
+          expected=$(cd dist && for f in *; do printf '%s %s\n' "$f" "$(stat -c %s "$f")"; done | sort)
+          staged=$(gh release view "$STAGING_TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"' | sort)
+          if [ "$expected" != "$staged" ]; then
+            echo "staged assets do not match the verified build; nightly left unchanged" >&2
+            diff <(echo "$expected") <(echo "$staged") >&2 || true
+            exit 1
+          fi
+
+          # Swap: remove the old release and tag, then publish the draft under
+          # the rolling tag. Publishing creates the tag at $GITHUB_SHA.
+          # Retry the publish: the old release is already gone at this point.
+          # If every attempt fails, the complete draft stays for a manual publish.
+          gh release delete "$NIGHTLY_TAG" --yes --cleanup-tag || true
+          for attempt in 1 2 3 4 5; do
+            if gh release edit "$STAGING_TAG" --tag "$NIGHTLY_TAG" --draft=false --prerelease --latest=false; then
+              exit 0
             fi
+            echo "publish attempt $attempt failed; retrying in $((attempt * 10))s" >&2
+            sleep $((attempt * 10))
           done
+          echo "could not publish draft $STAGING_TAG as $NIGHTLY_TAG" >&2
+          exit 1
 
   publish-npm:
-    needs: build
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # OIDC trusted publishing — no NPM_TOKEN secret needed
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # ratchet:actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # ratchet:actions/setup-node@v6
         with:
           node-version: 24 # bundled npm (>= 11.5.1) already meets OIDC trusted publishing; no self-upgrade needed
