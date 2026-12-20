@@ -510,10 +510,8 @@ fn render_read(
         // A missing file reports the same error and suggestions as a bare
         // read of the same path.
         if !path.exists() {
-            if let Err(err) = crate::read::read_file_resolving(&path, None, false, cache, true, cwd)
-            {
-                return Err(err.to_string());
-            }
+            crate::read::read_file_resolving(&path, None, false, cache, true, cwd)
+                .map_err(|e| e.to_string())?;
         }
         session.record_read(&path);
         let mut meta = serde_json::Map::new();
@@ -523,7 +521,7 @@ fn render_read(
                 Err(diagnostic) => {
                     let error =
                         finalize_parts(since.map(|_| now), meta, &diagnostic, budget, Vec::new());
-                    return Err(cap_rendered(error, call, cache).text);
+                    return Err(error.text);
                 }
             };
         let next = shown_next(&spec, nexts.first());
@@ -859,11 +857,33 @@ fn tool_read_paths(
             item.request
         })
         .collect();
-    let rendered = render_read(&call, cache, session, note_tokens, &nexts, batch)?;
+    let rendered = render_read(&call, cache, session, note_tokens, &nexts, batch);
     let _display_base = crate::format::set_display_base(call.cwd);
+    let rendered = rendered.map_err(cap_error)?;
     let shown = cap_rendered(rendered, &call, cache);
     record_shown(session, &shown);
     Ok(shown.text)
+}
+
+/// Cut an error to the host display limit by characters. An error can echo
+/// the caller's path, and a cut at a line would drop the whole message.
+fn cap_error(err: String) -> String {
+    const MARK: &str = "… (error cut at the host display limit)";
+    let ceiling = HOST_VISIBLE_MAX - HOST_CAP_RESERVE;
+    if escaped_len(&err) <= ceiling {
+        return err;
+    }
+    let limit = ceiling - escaped_len(MARK);
+    let mut used = 0;
+    let mut end = 0;
+    for (index, ch) in err.char_indices() {
+        used += escaped_len(ch.encode_utf8(&mut [0; 4]));
+        if used > limit {
+            break;
+        }
+        end = index + ch.len_utf8();
+    }
+    format!("{}{MARK}", &err[..end])
 }
 
 /// Record the numbered lines inside each recordable span of `shown`.
@@ -2408,7 +2428,9 @@ mod tests {
 
         let cases = [
             ("a.rs#no_such_symbol", "symbol 'no_such_symbol' not found"),
-            ("a.rs#900-950", "range out of bounds (file has 31 lines)"),
+            ("a.rs#900-950", "range out of bounds (file has 30 lines)"),
+            ("a.rs#31-35", "range out of bounds (file has 30 lines)"),
+            ("a.rs#31", "range out of bounds (file has 30 lines)"),
             ("nope.rs#10-20", "not found"),
             ("nope.md## Heading", "not found"),
         ];
@@ -2441,6 +2463,32 @@ mod tests {
         .expect_err("line 20 was never displayed");
         assert!(out.contains("never displayed"), "{out}");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), content);
+    }
+
+    /// A not-found error for an oversize path stays under the host display
+    /// limit, with or without a section selector.
+    #[test]
+    fn oversize_missing_path_error_is_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, cache) = services();
+        let long = "a".repeat(60_000);
+        for path in [format!("{long}.rs"), format!("{long}.rs#1-2")] {
+            let err = tool_read(
+                &serde_json::json!({"paths": [path], "cwd": dir.path()}),
+                &cache,
+                &session,
+            )
+            .expect_err("missing path");
+            let head = &err[..err.len().min(200)];
+            assert!(
+                escaped_len(&err) <= HOST_VISIBLE_MAX,
+                "{} bytes: {head}",
+                err.len()
+            );
+            // The message itself survives the cut, not only a cut note.
+            assert!(err.contains(&long[..1000]), "{head}");
+            assert!(err.ends_with("(error cut at the host display limit)"));
+        }
     }
 
     /// A mistyped file name keeps its suggestion when a section selector

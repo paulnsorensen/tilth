@@ -46,6 +46,10 @@ class SingleSectionErrors(unittest.TestCase):
     def test_range_past_end_of_file(self):
         self.assert_error("a.rs#900-950", "range out of bounds")
 
+    def test_range_just_past_the_last_line(self):
+        for path in ("a.rs#31-35", "a.rs#31"):
+            self.assert_error(path, "range out of bounds (file has 30 lines)")
+
     def test_range_on_missing_file(self):
         self.assert_error("nope.rs#10-20", "not found")
 
@@ -69,7 +73,10 @@ class SingleSectionErrors(unittest.TestCase):
         self.assertIn("range out of bounds", text)
         self.assertIn("── not found ──", text)
 
-    def test_failed_reads_leave_unseen_lines_refused(self):
+    # Catches only a failed read that records the whole file as seen. The
+    # unit test `failed_single_section_reads_signal_is_error` checks that each
+    # failed read records no lines at all.
+    def test_failed_reads_do_not_record_the_whole_file(self):
         _, shown = self.read("a.rs#1-5")
         tag = re.search(r"\[a\.rs#([0-9A-F]{4})\]", shown).group(1)
         for path in ("a.rs#no_such_symbol", "a.rs#900-950"):
