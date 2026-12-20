@@ -507,6 +507,14 @@ fn render_read(
     // whole-file shape modes — a suffix narrows to a specific range, so the
     // mode flags are dropped here in favor of the explicit slice the LLM asked for.
     if !matches!(suffix, PathSuffix::None) {
+        // A missing file reports the same error and suggestions as a bare
+        // read of the same path.
+        if !path.exists() {
+            if let Err(err) = crate::read::read_file_resolving(&path, None, false, cache, true, cwd)
+            {
+                return Err(err.to_string());
+            }
+        }
         session.record_read(&path);
         let mut meta = serde_json::Map::new();
         let (body, spec) =
@@ -1152,8 +1160,10 @@ fn cut_note(text: &str, kept_end: usize, parts: &[Part], ctx: &CutCtx, limit: us
 /// (any explicit suffix wins); they are mutually exclusive — `signature` takes
 /// precedence if both happen to be set. The returned spec for a whole-file
 /// signature/stripped view is `Whole`, but those views never record (see
-/// [`should_record_edit_snapshot`]). A missing heading returns its diagnostic
-/// separately so only a batch can include it alongside successful reads.
+/// [`should_record_edit_snapshot`]). A section that shows no source (a
+/// missing heading or symbol, or a range that does not overlap the file)
+/// returns its diagnostic separately so only a batch can include it
+/// alongside successful reads.
 pub(crate) fn read_single_with_suffix(
     path: &Path,
     suffix: &PathSuffix,
@@ -1165,36 +1175,25 @@ pub(crate) fn read_single_with_suffix(
     let render_err = |e: crate::error::TilthError| {
         format!("# {}\nerror: {}", crate::format::display_path(path), e)
     };
-    // An error shows no line, so its spec is an empty range list: it never
-    // stubs and never marks a line seen.
     if let Some((s, e)) = suffix_span(path, suffix, || count_lines(path), cache) {
         let range = format!("{s}-{e}");
-        let view = match crate::read::read_ranges(path, &[range.as_str()], true) {
-            Ok(body) => (body, SeenSpec::Ranges(vec![(s, e)])),
-            Err(err) => (render_err(err), SeenSpec::Ranges(Vec::new())),
-        };
-        return Ok(view);
+        return crate::read::read_ranges(path, &[range.as_str()], true)
+            .map(|body| (body, SeenSpec::Ranges(vec![(s, e)])))
+            .map_err(render_err);
     }
     Ok(match suffix {
+        // Reuse the raw anchor's diagnostic, including nearby headings.
         PathSuffix::Heading(h) => {
-            // Reuse the raw anchor's diagnostic, including nearby headings.
-            let body = match crate::read::read_ranges(path, &[h.as_str()], true) {
-                Err(err @ crate::error::TilthError::InvalidQuery { .. }) => {
-                    return Err(render_err(err));
-                }
-                Ok(body) => body,
-                Err(err) => render_err(err),
-            };
+            let body = crate::read::read_ranges(path, &[h.as_str()], true).map_err(render_err)?;
             (body, SeenSpec::Ranges(Vec::new()))
         }
-        PathSuffix::Symbol(name) => (
-            format!(
+        PathSuffix::Symbol(name) => {
+            return Err(format!(
                 "# {}\nerror: symbol '{}' not found in outline",
                 crate::format::display_path(path),
                 name
-            ),
-            SeenSpec::Ranges(Vec::new()),
-        ),
+            ));
+        }
         // A line suffix always names a span, so only a whole-file read is left.
         PathSuffix::None | PathSuffix::LineRange(..) | PathSuffix::FromLine(_) => {
             debug_assert!(
@@ -2389,6 +2388,110 @@ mod tests {
         assert_eq!(seen(&session, &path, 5), [1, 2]);
     }
 
+    /// A single-path section read that shows no source signals isError,
+    /// records no lines, and leaves the unseen-line edit gate closed.
+    #[test]
+    fn failed_single_section_reads_signal_is_error() {
+        use crate::index::bloom::BloomFilterCache;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cwd = root.to_str().unwrap();
+        let a = root.join("a.rs");
+        let content = numbered_source(30);
+        std::fs::write(&a, &content).unwrap();
+        let (session, cache) = services();
+
+        read_paths(&session, &cache, root, &["a.rs#1-5"]);
+        assert_eq!(session.take_unsaved_seen().len(), 1);
+
+        let cases = [
+            ("a.rs#no_such_symbol", "symbol 'no_such_symbol' not found"),
+            ("a.rs#900-950", "range out of bounds (file has 31 lines)"),
+            ("nope.rs#10-20", "not found"),
+            ("nope.md## Heading", "not found"),
+        ];
+        for (path, want) in cases {
+            let err = tool_read(
+                &serde_json::json!({"paths": [path], "cwd": cwd}),
+                &cache,
+                &session,
+            )
+            .expect_err(path);
+            assert!(err.contains(want), "{path}: {err}");
+            assert_eq!(session.take_unsaved_seen(), [], "{path}");
+        }
+        assert_eq!(seen(&session, &a, 30), (1..=5).collect::<Vec<_>>());
+
+        // A range that overlaps the file and runs past its end still shows
+        // the lines that exist.
+        let tail = read_paths(&session, &cache, root, &["a.rs#28-50"]);
+        assert!(tail.contains("value_30 ="), "{tail}");
+        assert_eq!(seen(&session, &a, 30), [1, 2, 3, 4, 5, 28, 29, 30]);
+
+        let tag = crate::edit::tag::format_tag(crate::edit::tag::compute_file_hash(&content));
+        let edit = serde_json::json!([{ "path": "a.rs", "tag": tag, "ops": [{ "op": "replace", "start": 20, "end": 20, "content": "let x = 1;" }] }]);
+        let out = crate::mcp::tools::tool_write(
+            &serde_json::json!({"edits": edit, "cwd": cwd}),
+            &session,
+            &Arc::new(BloomFilterCache::new()),
+            &cache,
+        )
+        .expect_err("line 20 was never displayed");
+        assert!(out.contains("never displayed"), "{out}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), content);
+    }
+
+    /// A mistyped file name keeps its suggestion when a section selector
+    /// follows it.
+    #[test]
+    fn mistyped_name_with_section_keeps_the_suggestion() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("README.md"), "# Title\nbody\n").unwrap();
+        let (session, cache) = services();
+        let read_err = |path: &str| {
+            tool_read(
+                &serde_json::json!({"paths": [path], "cwd": cwd}),
+                &cache,
+                &session,
+            )
+            .expect_err(path)
+        };
+
+        let bare = read_err("READMEE.md");
+        assert!(bare.contains("README.md"), "{bare}");
+        for path in ["READMEE.md#1-5", "READMEE.md## Title", "READMEE.md#intro"] {
+            assert_eq!(read_err(path), bare, "{path}");
+        }
+    }
+
+    /// A batch keeps its contract: failing sections stay inline or in the
+    /// not-found footer, and the call succeeds.
+    #[test]
+    fn batch_with_failing_sections_stays_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.rs");
+        std::fs::write(&a, numbered_source(30)).unwrap();
+        let (session, cache) = services();
+
+        let out = read_paths(
+            &session,
+            &cache,
+            dir.path(),
+            &["a.rs#1-3", "a.rs#900-950", "a.rs#nope", "nope.rs#1-2"],
+        );
+        assert!(out.contains("value_3 ="), "{out}");
+        assert!(out.contains("range out of bounds"), "{out}");
+        assert!(out.contains("── not found ──"), "{out}");
+        assert!(
+            out.contains("a.rs#nope") && out.contains("nope.rs"),
+            "{out}"
+        );
+        assert_eq!(seen(&session, &a, 30), [1, 2, 3]);
+    }
+
     /// Same defect on the multi-path branch: an outlined file in a batch read
     /// must not record whole-file seenLines either.
     #[test]
@@ -2778,7 +2881,12 @@ mod tests {
         std::fs::write(dir.path().join("a.rs"), numbered_source(30)).unwrap();
         let (session, cache) = services();
 
-        let missing = read_paths(&session, &cache, dir.path(), &["a.rs#nope"]);
+        let missing = tool_read(
+            &serde_json::json!({"paths": ["a.rs#nope"], "cwd": dir.path()}),
+            &cache,
+            &session,
+        )
+        .expect_err("missing symbol");
         assert!(missing.contains("not found"), "{missing}");
         let next = read_paths(&session, &cache, dir.path(), &["a.rs"]);
         assert!(!is_stub(&next), "an error response showed no lines: {next}");
@@ -2792,14 +2900,13 @@ mod tests {
         let (session, cache) = services();
         read_paths(&session, &cache, dir.path(), &["a.rs"]);
 
-        let symbol = read_paths(&session, &cache, dir.path(), &["a.rs#nope"]);
-        let heading = tool_read(
-            &serde_json::json!({"paths": ["a.rs### Missing"], "cwd": dir.path()}),
-            &cache,
-            &session,
-        )
-        .expect_err("missing heading after a full read");
-        for out in [symbol, heading] {
+        for spec in ["a.rs#nope", "a.rs### Missing"] {
+            let out = tool_read(
+                &serde_json::json!({"paths": [spec], "cwd": dir.path()}),
+                &cache,
+                &session,
+            )
+            .expect_err(spec);
             assert!(!is_stub(&out), "must report the error: {out}");
             assert!(out.contains("error"), "{out}");
         }
