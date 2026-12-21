@@ -20,6 +20,7 @@ tilth is a Rust CLI and MCP server that gives coding agents tree-sitter outlines
 - [Shell guard hook](#shell-guard-hook)
 - [CLI](#cli)
 - [Benchmarks](#benchmarks)
+- [Improvement round](#improvement-round)
 - [Benchmark log](#benchmark-log)
 - [Relationship to upstream](#relationship-to-upstream)
 - [Credits and license](#credits-and-license)
@@ -231,6 +232,11 @@ The current results do not show that the fork is cheaper than the built-in tools
 - **gepa-v3 campaign (October 2026).** On the held-out test split, the campaign's last measured `main` costs 2% to 6% less per correct answer than the baseline. On the dev split, the result is within noise.
 
 Source: [.hallouminate/wiki/benchmark-gepa-v3-evolve.md](.hallouminate/wiki/benchmark-gepa-v3-evolve.md). The cost causes are in [.hallouminate/wiki/stock-ab-trajectory-diagnosis.md](.hallouminate/wiki/stock-ab-trajectory-diagnosis.md).
+
+## Improvement round
+
+With an unmetered editor configured, run `qjust climb --dry-run --findings "$TILTH_CLIMB_FINDINGS"` to try one improvement round. It uses Claude and Codex session counts to select a weekly tool sentinel finding, checks one change in a new worktree, and stops before publication.
+Remove `--dry-run` to let a passing change open a pull request. Later rounds measure the result and can propose a revert. A human decides whether to merge. See [the round guide](docs/climb.md) for setup, inputs, and the report format.
 
 ## Benchmark log
 

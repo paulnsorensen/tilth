@@ -57,13 +57,15 @@ src/
   types.rs             Shared types (QueryType, Lang, OutlineEntry, etc.).
   error.rs             Error types with exit codes.
 build.rs               Sets TILTH_VERSION: the package version plus the short git commit, so `tilth --version` names the build.
-docs/                  User docs: cli.md (CLI flags), hosts.md (`tilth install` hosts and hooks), mcp.md (edit model and structural search).
+docs/                  User docs: cli.md (CLI flags), hosts.md (`tilth install` hosts and hooks), mcp.md (edit model and structural search), climb.md (the harness-climb round).
+scripts/climb/         The harness-climb round behind `just climb` (entry `scripts/climb_round.py`): round steps, the tilth policy of a round, the findings schema, and the check of the dotfiles harness-climb engine. See docs/climb.md.
 npm/                   Upstream's npm wrapper. The fork does not publish it; it stays for upstream syncs.
 npm-nightly/           The fork's published npm wrapper (@paulnsorensen/tilth-nightly): postinstall downloads the binary, run.js proxies to it.
 benchmark/             Evaluation harness (see Benchmarks section below).
 benchmark/log/         Committed append-only evolve run log (evolve.jsonl) and its light/dark SVG charts.
 prompts/               MCP server instruction source (mcp.md), tool descriptions (tools/*.md), and the launcher preamble (preamble.md). Embedded into the binary at compile time; mcp.md is regenerated into AGENTS.md.
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/mcp.md via scripts/regen-agents-md.sh — do not edit directly.
+harness-climb/gates/   Gate files that a round's freeze commits in its own PR; the field gate reads them from the merge commit.
 ```
 
 ## Languages supported
