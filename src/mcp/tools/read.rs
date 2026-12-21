@@ -842,7 +842,7 @@ fn tool_read_paths(
     session: &Session,
     note_tokens: u64,
 ) -> Result<String, String> {
-    let mut call = ReadCall::parse(args)?;
+    let mut call = ReadCall::parse(args).map_err(cap_error)?;
     let batch = call.requests.len() > 1;
     let budget_bytes = usize::try_from(call.budget.saturating_mul(4)).unwrap_or(usize::MAX);
     let limit = budget_bytes
@@ -2486,6 +2486,32 @@ mod tests {
                 err.len()
             );
             // The message itself survives the cut, not only a cut note.
+            assert!(err.contains(&long[..1000]), "{head}");
+            assert!(err.ends_with("(error cut at the host display limit)"));
+        }
+    }
+
+    /// An argument error that echoes an oversized input stays within the
+    /// host display limit, like every other read error.
+    #[test]
+    fn oversize_argument_errors_are_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let (session, cache) = services();
+        let long = "a".repeat(60_000);
+        let calls = [
+            serde_json::json!({"paths": ["a.rs"], "cwd": cwd, "mode": long}),
+            serde_json::json!({"paths": ["a.rs"], "cwd": long}),
+            serde_json::json!({"paths": [format!("../{long}.rs")], "cwd": cwd}),
+        ];
+        for args in calls {
+            let err = tool_read(&args, &cache, &session).expect_err("bad argument");
+            let head = &err[..err.len().min(200)];
+            assert!(
+                escaped_len(&err) <= HOST_VISIBLE_MAX,
+                "{} bytes: {head}",
+                err.len()
+            );
             assert!(err.contains(&long[..1000]), "{head}");
             assert!(err.ends_with("(error cut at the host display limit)"));
         }
