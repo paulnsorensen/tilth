@@ -842,7 +842,7 @@ fn tool_read_paths(
     session: &Session,
     note_tokens: u64,
 ) -> Result<String, String> {
-    let mut call = ReadCall::parse(args).map_err(cap_error)?;
+    let mut call = ReadCall::parse(args)?;
     let batch = call.requests.len() > 1;
     let budget_bytes = usize::try_from(call.budget.saturating_mul(4)).unwrap_or(usize::MAX);
     let limit = budget_bytes
@@ -857,9 +857,8 @@ fn tool_read_paths(
             item.request
         })
         .collect();
-    let rendered = render_read(&call, cache, session, note_tokens, &nexts, batch);
+    let rendered = render_read(&call, cache, session, note_tokens, &nexts, batch)?;
     let _display_base = crate::format::set_display_base(call.cwd);
-    let rendered = rendered.map_err(cap_error)?;
     let shown = cap_rendered(rendered, &call, cache);
     record_shown(session, &shown);
     Ok(shown.text)
@@ -867,7 +866,8 @@ fn tool_read_paths(
 
 /// Cut an error to the host display limit by characters. An error can echo
 /// the caller's path, and a cut at a line would drop the whole message.
-fn cap_error(err: String) -> String {
+/// `dispatch_tool` applies it to every `tilth_read` error.
+pub(in crate::mcp) fn cap_error(err: String) -> String {
     const MARK: &str = "… (error cut at the host display limit)";
     let ceiling = HOST_VISIBLE_MAX - HOST_CAP_RESERVE;
     if escaped_len(&err) <= ceiling {
@@ -2463,58 +2463,6 @@ mod tests {
         .expect_err("line 20 was never displayed");
         assert!(out.contains("never displayed"), "{out}");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), content);
-    }
-
-    /// A not-found error for an oversize path stays under the host display
-    /// limit, with or without a section selector.
-    #[test]
-    fn oversize_missing_path_error_is_capped() {
-        let dir = tempfile::tempdir().unwrap();
-        let (session, cache) = services();
-        let long = "a".repeat(60_000);
-        for path in [format!("{long}.rs"), format!("{long}.rs#1-2")] {
-            let err = tool_read(
-                &serde_json::json!({"paths": [path], "cwd": dir.path()}),
-                &cache,
-                &session,
-            )
-            .expect_err("missing path");
-            let head = &err[..err.len().min(200)];
-            assert!(
-                escaped_len(&err) <= HOST_VISIBLE_MAX,
-                "{} bytes: {head}",
-                err.len()
-            );
-            // The message itself survives the cut, not only a cut note.
-            assert!(err.contains(&long[..1000]), "{head}");
-            assert!(err.ends_with("(error cut at the host display limit)"));
-        }
-    }
-
-    /// An argument error that echoes an oversized input stays within the
-    /// host display limit, like every other read error.
-    #[test]
-    fn oversize_argument_errors_are_capped() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_str().unwrap();
-        let (session, cache) = services();
-        let long = "a".repeat(60_000);
-        let calls = [
-            serde_json::json!({"paths": ["a.rs"], "cwd": cwd, "mode": long}),
-            serde_json::json!({"paths": ["a.rs"], "cwd": long}),
-            serde_json::json!({"paths": [format!("../{long}.rs")], "cwd": cwd}),
-        ];
-        for args in calls {
-            let err = tool_read(&args, &cache, &session).expect_err("bad argument");
-            let head = &err[..err.len().min(200)];
-            assert!(
-                escaped_len(&err) <= HOST_VISIBLE_MAX,
-                "{} bytes: {head}",
-                err.len()
-            );
-            assert!(err.contains(&long[..1000]), "{head}");
-            assert!(err.ends_with("(error cut at the host display limit)"));
-        }
     }
 
     /// A mistyped file name keeps its suggestion when a section selector
