@@ -13,16 +13,18 @@ const BANNED_TERMS: [&str; 6] = [
 /// Text between the title and that section has no heading, so it needs its own check.
 #[test]
 fn launch_preamble_has_only_the_tools_section() {
-    let lines: Vec<&str> = PREAMBLE
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let headings: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|line| line.starts_with('#'))
-        .collect();
+    let mut lines = Vec::new();
+    let mut headings = Vec::new();
+    for line in PREAMBLE.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        lines.push(line);
+        if line.starts_with('#') {
+            headings.push(line);
+        }
+    }
     assert_eq!(
         headings,
         ["# tilth agent preamble", "## Tools"],
