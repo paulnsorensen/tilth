@@ -29,7 +29,7 @@ from evolve.gitops import GitError
 from evolve.loop import Cascade, EvolveError, dominates, task_score
 from evolve.materialize import PHRASE_PIN_EXEMPT_ENV, ApplyRejected, Materializer
 from evolve_support import (
-    CHEAP, DEV, SEED_MCP, TEST, EvolveTask, build, cargo_available, child, copy_tilth, git, log_text,
+    AGENTS_HEADER, CHEAP, DEV, SEED_MCP, TEST, EvolveTask, build, cargo_available, child, copy_tilth, git, log_text,
     main, make_world, mcp, quota_stream, result_stream, scripted_engine, seed_candidate, seed_files, with_last_line,
 )
 from judge import core as judge_core
@@ -577,9 +577,7 @@ def test_materialize_commits_text_and_patch(tilth_clone, tmp_path: Path) -> None
     assert git("rev-parse", f"{sha}^", cwd=repo).strip() == seed
     cid = candidates.content_id(candidate)
     assert git("rev-parse", f"evolve/commit/{cid[:12]}", cwd=repo).strip() == sha
-    expected_agents = ("<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n"
-                       + new_mcp + "\n")
-    assert git("show", f"{sha}:AGENTS.md", cwd=repo) == expected_agents
+    assert git("show", f"{sha}:AGENTS.md", cwd=repo) == AGENTS_HEADER + new_mcp + "\n"
     assert git("show", f"{sha}:src/lib.rs", cwd=repo) == lib
     count, lead, last = _byte_lock(git("show", f"{sha}:src/mcp/mod.rs", cwd=repo))
     assert count == len(new_mcp.encode())

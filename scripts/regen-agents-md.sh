@@ -5,6 +5,8 @@
 # AGENTS.md. The contents are also embedded into the MCP server at compile time
 # via include_str! in src/mcp/mod.rs; running this script keeps the human-facing
 # AGENTS.md in lockstep with what MCP hosts receive in the `instructions` field.
+# The header below also carries one rule for agents that change this repository.
+# That rule is not in prompts/mcp.md, because those bytes go to every MCP host.
 #
 # Idempotent: running twice produces no diff.
 set -euo pipefail
@@ -20,7 +22,12 @@ if [[ ! -f $src ]]; then
 fi
 
 {
-  printf '<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n'
+  cat <<'HEADER'
+<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->
+
+Rule for changes to the tilth repository: `prompts/preamble.md` covers only how to use tilth. Do not add general agent policy to it, such as communication, safety, or verification rules.
+
+HEADER
   cat "$src"
   printf '\n'
 } > "$out"

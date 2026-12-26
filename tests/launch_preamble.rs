@@ -9,14 +9,29 @@ const BANNED_TERMS: [&str; 6] = [
     "fork_turns",
 ];
 
+/// The preamble covers only how to use tilth, so `## Tools` is its one section.
+/// Text between the title and that section has no heading, so it needs its own check.
 #[test]
-fn launch_preamble_has_required_headings() {
-    for heading in ["## Tools", "## Safety", "## Verification"] {
-        assert!(
-            PREAMBLE.lines().any(|line| line == heading),
-            "preamble is missing heading line {heading:?}"
-        );
-    }
+fn launch_preamble_has_only_the_tools_section() {
+    let lines: Vec<&str> = PREAMBLE
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let headings: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        headings,
+        ["# tilth agent preamble", "## Tools"],
+        "the preamble covers only how to use tilth; general agent policy belongs to the caller"
+    );
+    assert_eq!(
+        lines[1], "## Tools",
+        "the preamble has text before its `## Tools` section"
+    );
 }
 
 #[test]

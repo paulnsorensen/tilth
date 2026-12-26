@@ -87,11 +87,11 @@ own candidate. The preamble text is part of the run key.
 
 In this mode the preamble is a sixth text component. The seed reads it at `--seed-sha`; a seed without the file
 refuses the run (exit 2). The selector, reflection, the proposer export, and the materializer handle it like the
-four MCP texts. Its cap is 4096 bytes (`candidate.MAX_BYTES`); the seed file is about 3 KB. Reflection on the
-preamble gets `engine.PREAMBLE_NOTE`: the file is the system prompt, and it must keep one `# ` heading that names
-tilth and the `## Tools`, `## Safety`, and `## Verification` headings. Attribution maps two causes to the preamble
-(`attribution.PREAMBLE_HINTS`): `read_breadth`, because the preamble tells the agent which code to read before an
-edit, and `hook_denials`, because it tells the agent that shell is not a content reader. `hook_denials` prices each
+four MCP texts. Its cap is 4096 bytes (`candidate.MAX_BYTES`); the seed file is about 1 KB. Reflection on the
+preamble gets `engine.PREAMBLE_NOTE`: the file is the system prompt, it covers only how to use tilth, and it must
+keep its title line and `## Tools` as its only section. Attribution maps two causes to the preamble
+(`attribution.PREAMBLE_HINTS`): `read_breadth`, because the preamble tells the agent to batch related reads and not
+to re-read, and `hook_denials`, because it tells the agent that shell is not a content reader. `hook_denials` prices each
 strict-hook denial (`PreToolUse:<tool> hook error`) above the baseline's rate per cell at the candidate's mean
 denial size. A run without `--preamble` has no `hook_denials` cause; the other causes keep their hints. The error
 class of a denial is `hook_denied` in both modes.

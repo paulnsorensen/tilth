@@ -10,14 +10,14 @@ tilth takes over the preamble role of the dotfiles `ap` tool for Claude Code and
 - F-2: The preamble replaces the built-in prompt on both harnesses. This matches `ap` and avoids duplicate tool guidance.
 - F-3: The preamble text is bundled in the binary (`prompts/preamble.md`, `include_str!`). Users cannot edit it, and no user config file exists.
 - F-4: Codex gets the preamble through a `tilth codex [ARGS]...` launcher that passes `-c model_instructions_file="<F>"`. tilth never writes `~/.codex/config.toml`.
-- F-5: The preamble covers tilth tool routing and the harness basics that a replaced prompt drops. Personal wiki, delegation, and agent-selection policy moves to the global AGENTS.md and CLAUDE.md in dotfiles.
+- F-5 (replaced 2026-12-26): The preamble covers only how to use tilth, which includes what shell is and is not for. General agent policy, such as communication, safety, verification, delegation, and wiki rules, belongs to the caller. The user decided this after an audit of the dotfiles global agent doc. Dotfiles joins that doc to the preamble with `--append`, and the two texts contradicted each other: the preamble said "Commit or push only when the user asks", and the doc says to end implementation work with a PR. The first form of F-5 also kept "the harness basics that a replaced prompt drops". `tests/launch_preamble.rs` allows only the `## Tools` section.
 - F-6: Other harnesses get the preamble through `tilth preamble`, which prints the bundled text. `tilth preamble --path` writes the launcher's cache file and prints its path, for harnesses that take a prompt file. tilth adds no launcher per extra harness.
 - F-7 (2026-11-22, issue #473): `tilth preamble --append <FILE>` gives the bundled text, one empty line, and the bytes of `<FILE>` unchanged. With `--path`, tilth writes the joined text to its own cache file and prints the path. The option takes one file and does not repeat. A file that tilth cannot read gives exit 1, a message on stderr, no output, and no cache write. Line 1 of the result is always `# tilth agent preamble`; `tests/launch_preamble.rs` pins that line as the marker that callers test. `tilth claude` and `tilth codex` do not use the option.
 
 ## Why F-7 fits F-3, F-5, and F-6
 
 - F-3 holds. The bundled text stays whole and comes first. tilth reads `<FILE>` on each call and keeps no config file and no record of the path. The only copy of the caller text is the joined cache file.
-- F-5 holds. The default output has no personal policy. A caller that appends policy does so with an explicit flag on each call.
+- F-5 holds. The default output has no agent policy. A caller that appends policy does so with an explicit flag on each call.
 - F-6 holds. The option serves the same harnesses as `--path`: the ones that take one prompt file, such as Codex (`model_instructions_file`) and OpenCode (`instructions`).
 - tilth owns the join because the join needs the cache rules that tilth already has: the private directory, the content check before reuse, the content hash in the name, and the 30-day removal. The dotfiles shell join (`dots_effective_preamble`, dotfiles PR #1649) had to copy all four rules.
 
@@ -32,7 +32,7 @@ tilth takes over the preamble role of the dotfiles `ap` tool for Claude Code and
 
 - Claude Code has no `settings.json` key that sets or appends to the system prompt. A plain `claude` launch never sees the preamble.
 - The Codex `model_instructions_file` key must be a TOML root key, written before any table (dotfiles bug #262). The launcher avoids this because it uses `-c`.
-- A replaced prompt drops vendor safety and tool guidance, so `prompts/preamble.md` must restate it, including the defensive-security and no-guessed-URL lines.
+- A replaced prompt drops the vendor's safety and verification guidance. Since 2026-12-26 (F-5), `prompts/preamble.md` does not restate it, so a person who runs `tilth claude` or `tilth codex` gets none of it from tilth. The harness still loads its own instruction files, such as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`.
 - Management subcommands (`claude mcp …`) through the launcher are a non-goal. The prepended flag can break them.
 - The benchmark does not use `ap`. It builds its own argv (`benchmark/run.py:1324-1490`). A preamble arm is a follow-up.
 - Clap drops a leading `--` in a `trailing_var_arg` positional. `src/main.rs` `launch_from_argv` therefore dispatches before clap parses argv when argv[1] is `claude` or `codex`, and passes argv[2..] unchanged. The clap `Claude`/`Codex` variants are unit variants for `--help` only. Clap reaches them only when another argument comes first, and that is a usage error (exit 2). `args_conflicts_with_subcommands` does not work here: clap then reads `claude` as the positional query and runs a search.

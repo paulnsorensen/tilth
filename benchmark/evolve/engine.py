@@ -53,11 +53,11 @@ SHORTEN_PROMPT = ("Your rewrite of one instruction file for tilth is {size} UTF-
                   "and </new_text>, and nothing else.")
 
 
-# The preamble is not an MCP field. tests/launch_preamble.rs pins these headings, and `just check` runs it.
+# The preamble is not an MCP field. tests/launch_preamble.rs pins its headings, and `just check` runs it.
 PREAMBLE_NOTE = ("This file is the agent's whole system prompt: it replaces the host's own system prompt, and the "
-                 "tilth MCP server sends its own instructions beside it. Keep exactly one `# ` heading, and keep "
-                 "the word tilth in it. Keep the `## Tools`, `## Safety`, and `## Verification` heading lines. "
-                 "A test refuses a file without them.")
+                 "tilth MCP server sends its own instructions beside it. It covers only how to use tilth, so add no "
+                 "general agent policy. Keep the `# ` title line as it is, and keep `## Tools` as the only section, "
+                 "with no text before it. A test refuses any other heading.")
 
 
 def reflection_prompt(text: str, records: list[dict], *, max_bytes: int | None = None, name: str | None = None) -> str:
