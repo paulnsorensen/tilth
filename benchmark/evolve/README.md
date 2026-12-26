@@ -87,14 +87,14 @@ own candidate. The preamble text is part of the run key.
 
 In this mode the preamble is a sixth text component. The seed reads it at `--seed-sha`; a seed without the file
 refuses the run (exit 2). The selector, reflection, the proposer export, and the materializer handle it like the
-four MCP texts. Its cap is 4096 bytes (`candidate.MAX_BYTES`); the seed file is about 1 KB. Reflection on the
-preamble gets `engine.PREAMBLE_NOTE`: the file is the system prompt, it covers only how to use tilth, and it must
-keep its title line and `## Tools` as its only section. Attribution maps two causes to the preamble
-(`attribution.PREAMBLE_HINTS`): `read_breadth`, because the preamble tells the agent to batch related reads and not
-to re-read, and `hook_denials`, because it tells the agent that shell is not a content reader. `hook_denials` prices each
-strict-hook denial (`PreToolUse:<tool> hook error`) above the baseline's rate per cell at the candidate's mean
-denial size. A run without `--preamble` has no `hook_denials` cause; the other causes keep their hints. The error
-class of a denial is `hook_denied` in both modes.
+four MCP texts. Its cap is 4096 bytes (`candidate.MAX_BYTES`); the seed file is under 1 KB. Reflection on the
+preamble gets `engine.PREAMBLE_NOTE`: the file is the system prompt, it covers only how to use tilth in place of the
+host's file tools, and it must keep its title line, `## Tools` as its only section, and the names of those tools.
+Attribution maps two causes to the preamble (`attribution.PREAMBLE_HINTS`): `read_breadth`, because the system prompt
+steers how the agent reads, and `hook_denials`, because it tells the agent not to read files with shell.
+`hook_denials` prices each strict-hook denial (`PreToolUse:<tool> hook error`) above the baseline's rate per cell at
+the candidate's mean denial size. A run without `--preamble` has no `hook_denials` cause; the other causes keep their
+hints. The error class of a denial is `hook_denied` in both modes.
 
 The selector proposes the preamble within the first 3 proposals (`diagnosis.PREAMBLE_BY_PROPOSAL`), after the
 `src_patch` slot. A directive that names the preamble replaces this slot. Without the slot, the preamble had no

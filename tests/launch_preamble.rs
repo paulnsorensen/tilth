@@ -34,6 +34,18 @@ fn launch_preamble_has_only_the_tools_section() {
     );
 }
 
+/// The preamble replaces the harness prompt so that the model uses the tilth tools, not the
+/// harness's own. The harness can still offer those tools, so the preamble must name each one.
+#[test]
+fn launch_preamble_overrides_the_harness_file_tools() {
+    for tool in ["Read", "Edit", "Write", "Grep", "Glob", "apply_patch"] {
+        assert!(
+            PREAMBLE.contains(&format!("`{tool}`")),
+            "the preamble does not name the harness tool {tool:?}"
+        );
+    }
+}
+
 #[test]
 fn launch_preamble_has_no_personal_policy_terms() {
     let lowered = PREAMBLE.to_lowercase();
