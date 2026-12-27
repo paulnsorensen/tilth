@@ -23,7 +23,7 @@ SRC = candidates.SRC_PATCH
 PREAMBLE = candidates.PREAMBLE
 READ_MD = "prompts/tools/read.md"
 WRITE_MD = "prompts/tools/write.md"
-SEED_PREAMBLE = "# tilth agent preamble\n\n## Tools\n\nSEED-PREAMBLE\n\n## Safety\n\n## Verification\n"
+SEED_PREAMBLE = "# tilth agent preamble\n\n## Tools\n\nSEED-PREAMBLE\n"
 SHIPPED = Path(__file__).resolve().parents[1] / "evolve" / "directives" / "preamble-r2.json"
 REPS = (0, 1)  # evolve_args runs --reruns 1
 

@@ -17,7 +17,7 @@ from evolve.proposer import Proposer
 from evolve_support import build, git, make_world, scripted_engine, seed_candidate, seed_files
 
 PREAMBLE = "prompts/preamble.md"
-SEED_PREAMBLE = "# tilth agent preamble\n\n## Tools\n\nSEED-PREAMBLE\n\n## Safety\n\n## Verification\n"
+SEED_PREAMBLE = "# tilth agent preamble\n\n## Tools\n\nSEED-PREAMBLE\n"
 CHILD_PREAMBLE = SEED_PREAMBLE.replace("SEED-PREAMBLE", "CHILD-PREAMBLE batch every read")
 
 
@@ -128,8 +128,8 @@ def test_reflection_on_the_preamble_states_its_role_and_cap() -> None:
 
     assert engine.PREAMBLE_NOTE in preamble and "at most 4096 UTF-8 bytes" in preamble
     assert engine.PREAMBLE_NOTE not in mcp and "at most 2048 UTF-8 bytes" in mcp
-    for heading in ("## Tools", "## Safety", "## Verification"):
-        assert heading in engine.PREAMBLE_NOTE
+    assert "`## Tools` as the only section" in engine.PREAMBLE_NOTE
+    assert "only how to use tilth" in engine.PREAMBLE_NOTE
 
 
 def test_read_breadth_names_the_preamble_in_a_preamble_run() -> None:

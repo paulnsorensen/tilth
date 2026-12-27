@@ -46,6 +46,11 @@ COMMIT_ENV = {
 }
 
 TOOLS = {name: f"{name} tool description\n" for name in ("read", "search", "write")}
+# What scripts/regen-agents-md.sh prints before the instructions.
+AGENTS_HEADER = (
+    "<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n"
+    "Rule for changes to the tilth repository: `prompts/preamble.md` covers only how to use tilth. Do not add general "
+    "agent policy to it, such as communication, safety, or verification rules.\n\n")
 
 
 def git(*args: str, cwd: Path, input: str | None = None) -> str:
@@ -97,8 +102,7 @@ def seed_files(instructions: str = SEED_MCP) -> dict[str, str]:
         "src/edit/integration_tests.rs": "#[test]\nfn edits_apply() {\n    assert_eq!(1, 1);\n}\n",
         "Cargo.toml": '[package]\nname = "tilth"\nversion = "0.8.4"\n',
         "Cargo.lock": "# lock\n",
-        "AGENTS.md": "<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n"
-                     + instructions + "\n",
+        "AGENTS.md": AGENTS_HEADER + instructions + "\n",
         "scripts/regen-agents-md.sh": (REPO_ROOT / "scripts" / "regen-agents-md.sh").read_text(),
         "benchmark/run.py": "# the harness; never visible to a proposer\n",
     }
