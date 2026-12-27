@@ -520,6 +520,7 @@ def _clone_patch(repo: Path, seed: str, changes: dict[str, str]) -> str:
     return diff
 
 
+@pytest.mark.repo_files
 def test_rejects_cfg_test_edit(tilth_clone, tmp_path: Path) -> None:
     repo, seed = tilth_clone
     mod = git("show", f"{seed}:src/mcp/mod.rs", cwd=repo)
@@ -538,6 +539,7 @@ def test_rejects_cfg_test_edit(tilth_clone, tmp_path: Path) -> None:
         {**base, "src_patch": _clone_patch(repo, seed, {"src/edit/integration_tests.rs": integration_edit})})
 
 
+@pytest.mark.repo_files
 def test_rejects_a_candidate_that_flips_the_phrase_pin_exemption(tilth_clone, tmp_path: Path) -> None:
     repo, seed = tilth_clone
     mod = git("show", f"{seed}:src/mcp/mod.rs", cwd=repo)
@@ -562,6 +564,7 @@ def _byte_lock(text: str) -> tuple[int, str, str]:
     return count, unescape(lead), unescape(last)
 
 
+@pytest.mark.repo_files
 def test_materialize_commits_text_and_patch(tilth_clone, tmp_path: Path) -> None:
     repo, seed = tilth_clone
     base = candidates.read_seed(repo, seed)
@@ -588,6 +591,7 @@ def test_materialize_commits_text_and_patch(tilth_clone, tmp_path: Path) -> None
     assert git("show", f"{sha}:prompts/mcp.md", cwd=repo) == new_mcp
 
 
+@pytest.mark.repo_files
 @pytest.mark.skipif(not cargo_available(), reason="cargo is not installed")
 def test_text_only_child_of_patched_parent_materializes(tilth_clone, tmp_path: Path) -> None:
     repo, seed = tilth_clone

@@ -240,6 +240,7 @@ def test_cells_are_balanced_across_tasks_not_pooled(tmp_path) -> None:
 # --- source map ---
 
 
+@pytest.mark.repo_files
 def test_every_mapped_symbol_exists_in_its_file() -> None:
     for cause, entries in source_map.SOURCE_MAP.items():
         assert entries, cause

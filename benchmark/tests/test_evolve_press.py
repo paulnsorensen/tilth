@@ -53,6 +53,7 @@ def tilth(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     return copy_tilth(tmp_path_factory.mktemp("press-tilth"))
 
 
+@pytest.mark.repo_files
 def test_live_code_beside_cfg_test_items_is_editable(tilth, tmp_path: Path) -> None:
     repo, seed = tilth
     base = candidates.read_seed(repo, seed)
@@ -68,6 +69,7 @@ def test_live_code_beside_cfg_test_items_is_editable(tilth, tmp_path: Path) -> N
     assert materializer.materialize({**base, "src_patch": guarded})
 
 
+@pytest.mark.repo_files
 def test_byte_lock_literal_edits_are_rewritten_not_refused(tilth, tmp_path: Path) -> None:
     repo, seed = tilth
     base = candidates.read_seed(repo, seed)
@@ -184,6 +186,7 @@ def test_run_removes_its_candidate_worktrees(monkeypatch: pytest.MonkeyPatch, tm
 ENDS_LINE = 'assert!(SERVER_INSTRUCTIONS.ends_with("DO NOT re-read expanded search content."));'
 
 
+@pytest.mark.repo_files
 @pytest.mark.parametrize("probe", [
     ENDS_LINE[:-1] + "; return;",
     'let _ = SERVER_INSTRUCTIONS.ends_with("DO NOT re-read expanded search content.");',
@@ -199,6 +202,7 @@ def test_byte_lock_line_code_edits_are_refused(tilth, tmp_path: Path, probe: str
         materializer.materialize({**base, "src_patch": patch})
 
 
+@pytest.mark.repo_files
 def test_byte_lock_count_and_lead_literal_edits_are_rewritten(tilth, tmp_path: Path) -> None:
     repo, seed = tilth
     base = candidates.read_seed(repo, seed)
@@ -247,6 +251,7 @@ def test_any_cfg_predicate_naming_test_marks_test_code() -> None:
     assert rust.cfg_test_spans("#![cfg(test)]\nfn a() {}\nfn b() {}\n") == [(1, 3)]
 
 
+@pytest.mark.repo_files
 @pytest.mark.parametrize("path, old, new", [
     ("src/util.rs", "    let mut buffer = [0; 8192];", "    let mut buffer = [0; 4096];"),
     ("src/util.rs", "#[cfg(any(not(unix), test))]", "#[cfg(not(unix))]"),
