@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.repo_files
+
 _ROOT = Path(__file__).resolve().parents[2]
 _DOCS = (".claude/skills/tilth-benchmark/SKILL.md", "CLAUDE.md")
 
