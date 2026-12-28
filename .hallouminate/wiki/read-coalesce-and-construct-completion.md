@@ -3,7 +3,7 @@
 `tilth_read` plans its `paths` before it renders them, so one call returns whole, unfragmented code.
 The planner is `src/mcp/tools/read/plan.rs`; `tool_read_paths` and `construct_boundary` in `src/mcp/tools/read.rs` wire it in.
 `ReadCall::parse` checks the arguments and parses each path once into a `Request` (path plus `PathSuffix`). The planner takes and returns `Request` values, and the renderer reads them without a second parse. `suffix_span` is the one resolver from a suffix to a line span, for the planner and for `read_single_with_suffix`.
-The construct lookup is `cut_construct` in `src/lang/outline.rs`. It uses `innermost_entry`, the same innermost-entry walk that resolves a line anchor in `src/edit/block.rs`, and `deep_outline_for_path`, which needs no `OutlineCache`.
+The construct lookup is `cut_construct` in `src/lang/outline.rs`. It uses `innermost_entry`, the same innermost-entry walk that resolves a line anchor in `src/edit/block.rs`.
 The grow-or-stop decision is `FileView::complete` in `src/read/complete.rs`. `FileView<C>` measures numbered lines with a `LineCost`: `plan::Escaped` counts the JSON-escaped `N:line` that `tilth_read` sends, and `Plain` counts the padded `N  line` that the CLI prints. `plan::FileView` is the alias `complete::FileView<Escaped>`.
 It came from idea 4 on [gepa-v3 evolve campaign state](benchmark-gepa-v3-evolve.md).
 
@@ -17,6 +17,15 @@ It came from idea 4 on [gepa-v3 evolve campaign state](benchmark-gepa-v3-evolve.
 - **Large files.** A file larger than `MAX_PARSED_FILE_BYTES` (500 KB) gets no construct lookup, because the parsed-file cache does not keep it and every call would parse it again. Its ranges never grow, and a host cut inside one of its constructs stays where it falls.
 
 Seen-line provenance needs no new code: `record_shown` still records the numbered lines that each part's span of the final text shows.
+
+## Reusing a deep outline
+
+The first range that needs a construct boundary builds the deep outline on the immutable parsed file. Later calls in the same server share those entries, not the requested ranges or their budgets. Each `FileView` keeps that outline for the rest of the call, so multiple ranges do not repeat the cache lookup.[^outline]
+
+`parse_source` compares the view's bytes with the disk snapshot before reusing it. A new parse, including a warm incremental edit, starts without an outline. Old readers keep their original entries. The parsed-file cache controls eviction; there is no second path-keyed cache. Without a parsed document, the existing fallback still builds a request-local outline.[^revision]
+
+[^outline]: `src/read/complete.rs::FileView::cut_at`; `src/cache.rs::ParsedFile::deep_outline`.
+[^revision]: `src/cache.rs::OutlineCache::parse_source`, `update_after_write`; `src/read/complete.rs::tests::separate_reads_share_the_outline_only_for_the_same_revision`.
 
 ## CLI `--section`
 

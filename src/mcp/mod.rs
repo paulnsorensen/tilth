@@ -14,7 +14,9 @@ mod iso;
 mod path_suffix;
 mod tools;
 
-use tools::{tool_definitions, tool_read, tool_search_v2, tool_write};
+#[cfg(test)]
+use tools::tool_write;
+use tools::{tool_definitions, tool_read, tool_search_v2, tool_write_until};
 
 /// Names of the tools the MCP server registers, in registry order.
 pub(crate) fn tool_names() -> Vec<String> {
@@ -330,12 +332,30 @@ fn append_nudge(body: String, tip: Option<String>) -> String {
 
 /// Execute a tool by name with the given arguments. Returns formatted output or error string.
 /// No classifier involved — the caller specifies the tool explicitly.
+#[cfg(test)]
 fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String, String> {
+    let deadline = std::time::Instant::now().checked_add(crate::timeout::request_timeout());
+    dispatch_tool_until(tool, args, services, deadline, None)
+}
+
+fn dispatch_tool_until(
+    tool: &str,
+    args: &Value,
+    services: &Services,
+    deadline: Option<std::time::Instant>,
+    progress: Option<&tools::WriteProgress>,
+) -> Result<String, String> {
     let result = match tool {
         // Every read error leaves here, so none can pass the host display limit.
         "tilth_read" => dispatch_read(args, services).map_err(tools::cap_error),
         "tilth_search" => dispatch_search_v2(args, services),
-        "tilth_write" => tool_write(args, services.session(), services.bloom(), services.cache()),
+        "tilth_write" => tool_write_until(
+            args,
+            services.session(),
+            services.cache(),
+            deadline,
+            progress.unwrap_or(&tools::WriteProgress::default()),
+        ),
         _ => Err(format!("unknown tool: {tool}")),
     };
     // Observe every dispatch — an errored call still advances/resets the
@@ -410,9 +430,25 @@ fn run_tool_with_timeout(
     let services_worker = services.clone();
     let tool_name_owned = tool_name.to_string();
     let args_owned = args.clone();
-    run_saving_delivered_seen(services, tool_name, args, timeout, move || {
-        dispatch_tool(&tool_name_owned, &args_owned, &services_worker)
-    })
+    let deadline = std::time::Instant::now().checked_add(timeout);
+    let progress = (tool_name == "tilth_write").then(|| Arc::new(tools::WriteProgress::default()));
+    let worker_progress = progress.clone();
+    run_saving_delivered_seen(
+        services,
+        tool_name,
+        args,
+        timeout,
+        progress.as_deref(),
+        move || {
+            dispatch_tool_until(
+                &tool_name_owned,
+                &args_owned,
+                &services_worker,
+                deadline,
+                worker_progress.as_deref(),
+            )
+        },
+    )
 }
 
 /// Run `work` under `timeout`, and save the seen lines it recorded only when
@@ -422,6 +458,7 @@ fn run_saving_delivered_seen(
     tool_name: &str,
     args: &Value,
     timeout: std::time::Duration,
+    progress: Option<&tools::WriteProgress>,
     work: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<String, String> {
     let session = Arc::clone(&services.session);
@@ -452,12 +489,16 @@ fn run_saving_delivered_seen(
                 "tilth: tool '{tool_name}' timed out after {}s",
                 timeout.as_secs()
             );
-            Err(format!(
+            let mut message = format!(
                 "tool timed out after {}s — the operation took too long. \
                  Try: reduce scope, use section instead of full, or set \
                  TILTH_TIMEOUT=<seconds> to increase the limit.",
                 timeout.as_secs()
-            ))
+            );
+            if let Some(progress) = progress {
+                progress.append_timeout_context(&mut message);
+            }
+            Err(message)
         }
         Err(SpawnFailure::Panic) => {
             eprintln!("tilth: tool '{tool_name}' panicked during execution");
@@ -547,6 +588,7 @@ mod tests {
             "tilth_read",
             &read("a.rs"),
             std::time::Duration::from_millis(20),
+            None,
             move || {
                 let out = dispatch_tool("tilth_read", &args, &worker);
                 let _ = held.recv();
@@ -587,6 +629,94 @@ mod tests {
             seen("b.rs").contains(&1),
             "the delivered read was not saved"
         );
+    }
+
+    #[test]
+    fn edit_and_move_timeout_reports_the_published_source_and_stops_the_rename() {
+        use crate::edit::tag::{compute_file_hash, format_tag};
+        use std::time::{Duration, Instant};
+
+        for edited in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let source = root.join("source.rs");
+            let dest = root.join("nested/dest.rs");
+            let before = "fn before() {}\n";
+            std::fs::write(&source, before).unwrap();
+            let services = Services::new();
+            dispatch_tool(
+                "tilth_read",
+                &serde_json::json!({"cwd": root, "paths": ["source.rs"], "mode": "full"}),
+                &services,
+            )
+            .unwrap();
+            let new = if edited { "edited" } else { "before" };
+            let args = serde_json::json!({"cwd": root, "edits": [{
+                "path": "source.rs", "tag": format_tag(compute_file_hash(before)),
+                "ops": [
+                    {"op": "replace_text", "old": "before", "new": new},
+                    {"op": "move_file", "dest": "nested/dest.rs"}
+                ]
+            }]});
+
+            let (arrived, at_rename) = crossbeam_channel::bounded(1);
+            let (release, held) = crossbeam_channel::bounded(1);
+            let progress = Arc::new(tools::WriteProgress::with_before_move_rename(move || {
+                arrived.send(()).unwrap();
+                held.recv().unwrap();
+            }));
+            let worker_progress = Arc::clone(&progress);
+            let worker = services.clone();
+            let worker_args = args.clone();
+            let (done, worker_result) = crossbeam_channel::bounded(1);
+            let timeout = Duration::from_secs(1);
+            let deadline = Some(Instant::now() + timeout);
+            let outer = run_saving_delivered_seen(
+                &services,
+                "tilth_write",
+                &args,
+                timeout,
+                Some(&progress),
+                move || {
+                    let result = dispatch_tool_until(
+                        "tilth_write",
+                        &worker_args,
+                        &worker,
+                        deadline,
+                        Some(&worker_progress),
+                    );
+                    done.send(result.clone()).unwrap();
+                    result
+                },
+            );
+            // The worker reached the preparation step and cannot finish until
+            // the timeout response arrives and the test releases it.
+            at_rename
+                .try_recv()
+                .expect("worker did not reach move preparation");
+            let expected = format!("fn {new}() {{}}\n");
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), expected);
+            assert!(!dest.exists());
+            release.send(()).unwrap();
+            let worker = worker_result.recv_timeout(Duration::from_secs(30)).unwrap();
+
+            let outer = outer.unwrap_err();
+            assert!(outer.contains("timed out"), "{outer}");
+            assert_eq!(
+                (
+                    std::fs::read_to_string(&source).ok().as_deref(),
+                    dest.exists(),
+                    outer.contains("source.rs was edited"),
+                    worker
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| e.contains("source was edited"))
+                ),
+                (Some(expected.as_str()), false, edited, edited),
+                "outer: {outer}; worker: {worker:?}"
+            );
+            assert!(worker.unwrap_err().contains("timed out"));
+        }
     }
 
     /// A refusal that shows unseen rewrite matches saves their lines as a

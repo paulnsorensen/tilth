@@ -7,6 +7,7 @@
 use std::cell::OnceCell;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::cache::OutlineCache;
 use crate::lang::outline;
@@ -27,7 +28,7 @@ pub(crate) struct FileView<C> {
     content: String,
     /// `sizes[n]` is the response size of numbered lines `1..=n`.
     sizes: Vec<usize>,
-    entries: OnceCell<Vec<OutlineEntry>>,
+    entries: OnceCell<Arc<[OutlineEntry]>>,
     cost: PhantomData<fn() -> C>,
 }
 
@@ -92,9 +93,12 @@ impl<C: LineCost> FileView<C> {
             return None;
         }
         let entries = self.entries.get_or_init(|| {
-            let parsed = cache.parse_source(&self.path, &self.content);
-            let tree = parsed.as_ref().map(|parsed| parsed.tree());
-            outline::deep_outline_for_path(&self.path, &self.content, tree).unwrap_or_default()
+            if let Some(parsed) = cache.parse_source(&self.path, &self.content) {
+                return parsed.deep_outline();
+            }
+            outline::deep_outline_for_path(&self.path, &self.content, None)
+                .unwrap_or_default()
+                .into()
         });
         outline::cut_construct(entries, line)
     }
@@ -226,6 +230,38 @@ mod tests {
         let path = dir.path().join("f.rs");
         std::fs::write(&path, SOURCE).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn separate_reads_share_the_outline_only_for_the_same_revision() {
+        let (_dir, path) = fixture();
+        let cache = OutlineCache::new();
+        let read = || FileView::<Plain>::load(&path).unwrap();
+        let first = read();
+        assert_eq!(first.cut_at(4, &cache), Some((3, 7)));
+        let second = read();
+        assert_eq!(second.cut_at(6, &cache), Some((3, 7)));
+        assert!(std::ptr::eq(
+            first.entries.get().unwrap().as_ptr(),
+            second.entries.get().unwrap().as_ptr()
+        ));
+
+        let retained = read();
+        // Move the closing brace without changing the file size.
+        let changed = SOURCE.replace("    let c = 3;\n}", "}\n// body ended.");
+        assert_eq!(changed.len(), SOURCE.len());
+        crate::util::atomic_write_bytes(&path, changed.as_bytes()).unwrap();
+        let current = read();
+        assert_eq!(current.cut_at(4, &cache), Some((3, 6)));
+        assert_eq!(first.cut_at(4, &cache), Some((3, 7)));
+        assert_eq!(retained.cut_at(4, &cache), Some((3, 7)));
+
+        let again = read();
+        assert_eq!(again.cut_at(4, &cache), Some((3, 6)));
+        assert!(Arc::ptr_eq(
+            current.entries.get().unwrap(),
+            again.entries.get().unwrap()
+        ));
     }
 
     #[test]

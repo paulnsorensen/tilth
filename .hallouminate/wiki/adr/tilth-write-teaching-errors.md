@@ -254,7 +254,7 @@ Session 2026-08-02; spec at the durable corpus
      - A write through recovery or merge, a move, or a delete ends the tracking.
      - Files that existed before the session are never overwritten.
 - **Consequences:**
-  - A small race remains between the last digest check and the replace of an own file.
+  - A writer outside the shared Tilth lock can still change an own file between the last digest check and replacement. Cooperating servers hold the lock across both steps. If locking or reading fails before tag validation, the caller can retry the same token. A tag mismatch or successful confirmation consumes it. See [Concurrent writes](../write-text-and-file-ops.md#concurrent-writes-from-separate-mcp-servers).
   - Holds live only in memory, not in the ADR-011 seen store. A confirm sent to a new process gets `held edit expired`.
   - A hold survives the agent's other tilth writes to the file. The tag check then refuses it. A 16-bit tag collision exposes it the same way it exposes a plain resend.
   - An empty-ops section with a file tag, the old confirm form, is a no-op success. An insert past EOF gets the plain refusal with no hold.
@@ -268,7 +268,7 @@ Session 2026-08-02; spec at the durable corpus
     - Failed writes fell from 23 of 132 calls to 13 of 112. The batch-cap, overlap, and create-exists classes did not recur. The rest were `old` not found, ambiguous matches, held seen-gate refusals, and malformed sections.
     - Correct: 14 of 15. The goal 6 tilth and baseline cells passed 15 of 15. The miss is an `rg_edit_flow_migration` patch that did not compile.[^write-friction]
 
-[^write-friction]: `src/edit/apply.rs` (`nested_in_other_op`, `nested_drops`); `src/edit/recovery.rs` (`unseen_anchor_lines`); `src/mcp/tools/write.rs` (`show_unseen_matches`, `settle_shown`, `confirm_held`, `own_file_unchanged`); `src/session.rs` (`hold_edit`, `take_held_edit`, `note_created`); `src/edit/json.rs` (`lower_edits`). Decision: November 15, 2026, from the goal 6 write-failure analysis.
+[^write-friction]: `src/edit/apply.rs` (`nested_in_other_op`, `nested_drops`); `src/edit/recovery.rs` (`unseen_anchor_lines`); `src/mcp/tools/write.rs` (`show_unseen_matches`, `settle_shown`, `take_held`, `commit_section`, `own_file_unchanged`); `src/session.rs` (`hold_edit`, `take_held_edit`, `note_created`); `src/edit/json.rs` (`lower_edits`). Decision: November 15, 2026, from the goal 6 write-failure analysis.
 
 ### ADR-013: Unseen-match refusals print the matches (amends ADR-009) [status: accepted]
 

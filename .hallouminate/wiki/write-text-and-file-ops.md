@@ -9,6 +9,33 @@ the record of which mistakes are already paid for. The surrounding model
 permanent fork law; see [Edit-anchor design](edit-anchor-design.md) and
 [ADR — tilth_write JSON-native ops](adr/tilth-write-json-ops.md).
 
+## Concurrent writes from separate MCP servers
+
+`commit_section` locks the path **before** reading live bytes and holds it
+through recovery and commit. An atomic rename alone can still lose an edit:
+two servers can validate the same old tag and both publish replacements.
+A confirmation uses the held operations to find the move destination.
+A move locks both names in sorted, deduplicated order. For a missing
+destination, Tilth locks the exact path and a second key that uses
+lowercase and Unicode NFC. This makes claims for `é.rs` and `e\u{301}.rs`
+wait for each other. Existing files keep the filesystem's spelling.
+Reads and searches take no write lock.
+
+Each section checks the same request deadline. A timed-out worker can
+outlive its MCP response, so even an uncontested lock must not let that
+worker start a later edit. A move with content changes writes the source
+first. If the deadline expires before the rename, Tilth leaves the edited
+source in place and reports the edit. Check the source before retrying
+the move. Tilth cannot cancel a rename already in progress.
+
+The cooperating servers must share the same writable Tilth cache
+(`$XDG_CACHE_HOME/tilth`, otherwise `~/.cache/tilth`). The empty files in
+`write-locks/` are stable names, not busy markers. The OS releases a lock on
+close or process exit. Do not unlink the files while servers run: a waiter
+can still hold an open handle to the old inode. Old binaries and external
+editors do not participate. See `src/mcp/tools/write_lock.rs` and
+`tests/mcp_v2/test_write_concurrency.py`.
+
 ## Uniqueness is counted over *overlapping* occurrences
 
 `find_text_span` (`src/edit/apply.rs`) is the safety check for

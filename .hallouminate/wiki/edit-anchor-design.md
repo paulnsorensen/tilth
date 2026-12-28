@@ -22,10 +22,10 @@ Public diff retirement preserves the internal patch and merge machinery.
 See [[adr/tilth-search-v2-roadmap-001]] for the public-surface decision.
 
 [^diff-boundary]: User scope approval on 2026-09-29: "Retire only public tilth_diff". Pre-retirement [adapter at commit 8d149614](https://github.com/paulnsorensen/tilth/blob/8d149614bbcc2ef33eaf4b5ed9dc352317578df7/src/mcp/tools/diff.rs#L3-L35) receives arguments but no Session or SnapshotStore.
-[^current-tag]: `src/edit/tag.rs:1-7,44-49,66-93`; `src/mcp/tools/write.rs:269-333`.
+[^current-tag]: `src/edit/tag.rs:1-7,44-49,66-93`; `src/mcp/tools/write.rs::commit_section`, `fill_live_tag`, `resolve_edit`.
 [^diff-lines]: `src/diff/format.rs:507-515` selects old lines for removals and new lines for additions.
 [^diff-pipeline]: `src/diff/mod.rs:258-339,588-675`.
-[^write-boundary]: `src/mcp/tools/write.rs:195-238,633-638`; `src/edit/recovery.rs:102-116`.
+[^write-boundary]: `src/mcp/tools/write.rs::commit_section`, `render_text_diff`, `recover_edit`; `src/edit/recovery.rs::merge_onto_live`.
 
 _Source: source inspection and user scope approval · Updated: 2026-09-29 · Supersedes: public MCP diff availability only._
 

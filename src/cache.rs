@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use clru::CLruCache;
 
-use crate::types::Lang;
+use crate::lang::outline::deep_outline_tree_from_tree;
+use crate::types::{Lang, OutlineEntry};
 use crate::util::{content_fingerprint, FileRevision};
 
 /// Count cap for the outline-string cache. Entries are small (rendered
@@ -66,6 +67,8 @@ struct CacheEntry {
 pub struct ParsedFile {
     document: crate::lang::treesitter::ParsedDocument,
     pub lang: Lang,
+    // Lazily shared by range reads. A reparse always gets a fresh cell.
+    deep_outline: OnceLock<Arc<[OutlineEntry]>>,
 }
 
 impl std::fmt::Debug for ParsedFile {
@@ -79,6 +82,20 @@ impl std::fmt::Debug for ParsedFile {
 }
 
 impl ParsedFile {
+    fn new(document: crate::lang::treesitter::ParsedDocument, lang: Lang) -> Self {
+        Self {
+            document,
+            lang,
+            deep_outline: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn deep_outline(&self) -> Arc<[OutlineEntry]> {
+        Arc::clone(self.deep_outline.get_or_init(|| {
+            deep_outline_tree_from_tree(self.content(), self.lang, self.tree()).into()
+        }))
+    }
+
     #[must_use]
     pub fn content(&self) -> &String {
         &self.document.root().get_doc().src
@@ -93,7 +110,7 @@ impl ParsedFile {
         &self.document
     }
 
-    pub(crate) fn outline_entries(&self) -> Vec<crate::types::OutlineEntry> {
+    pub(crate) fn outline_entries(&self) -> Vec<OutlineEntry> {
         let lines: Vec<_> = self.content().lines().collect();
         crate::lang::outline::walk_top_level(self.tree().root_node(), &lines, self.lang)
     }
@@ -317,7 +334,7 @@ impl OutlineCache {
         let load_uncached = || {
             let content = read_source(path).ok()?;
             let document = crate::lang::treesitter::parse_document(content, &language)?;
-            Some(Arc::new(ParsedFile { document, lang }))
+            Some(Arc::new(ParsedFile::new(document, lang)))
         };
         for _ in 0..MAX_LOAD_ATTEMPTS {
             let meta = std::fs::metadata(path).ok()?;
@@ -428,7 +445,7 @@ impl OutlineCache {
         };
         let language = crate::lang::outline::outline_language(lang)?;
         let document = crate::lang::treesitter::parse_document(content, &language)?;
-        Some(Arc::new(ParsedFile { document, lang }))
+        Some(Arc::new(ParsedFile::new(document, lang)))
     }
 
     /// Remove only this path's rendered outlines and parsed snapshot.
@@ -506,10 +523,7 @@ impl OutlineCache {
         else {
             return;
         };
-        let file = Arc::new(ParsedFile {
-            document,
-            lang: previous.lang,
-        });
+        let file = Arc::new(ParsedFile::new(document, previous.lang));
         let _ = self.publish_or_reuse_if_current(path, &revision, file);
     }
 
