@@ -177,24 +177,38 @@ pub fn run(scope: Option<&Path>) -> io::Result<()> {
 /// message per line, dispatches requests through [`handle_request`], and writes
 /// each response. The server never initiates a request of its own — there is no
 /// `roots/list` handshake, so nothing is emitted that the client did not ask for.
-fn serve(reader: impl BufRead, mut writer: impl Write, services: &Services) -> io::Result<()> {
-    for line in reader.lines() {
-        let line = match line {
-            Ok(line) => line,
+fn serve(mut reader: impl BufRead, mut writer: impl Write, services: &Services) -> io::Result<()> {
+    loop {
+        // Read the frame before decoding it. Invalid UTF-8 is a message error,
+        // not a failure to read from stdin.
+        let mut frame = Vec::new();
+        match reader.read_until(b'\n', &mut frame) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
             Err(e) => {
                 eprintln!("tilth: stdin read error, shutting down: {e}");
                 return Err(e);
             }
-        };
+        }
+        let line = frame.strip_suffix(b"\n").map_or(frame.as_slice(), |line| {
+            line.strip_suffix(b"\r").unwrap_or(line)
+        });
         if line.is_empty() {
             continue;
         }
+        let line = match std::str::from_utf8(line) {
+            Ok(line) => line,
+            Err(e) => {
+                write_error(&mut writer, None, -32700, &format!("parse error: {e}"))?;
+                continue;
+            }
+        };
 
         // Parse as generic JSON first — could be a request or a notification.
-        let msg: Value = match serde_json::from_str(&line) {
+        let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
-                let message = crate::edit::json::describe_json_parse_error(&line, &e);
+                let message = crate::edit::json::describe_json_parse_error(line, &e);
                 write_error(&mut writer, None, -32700, &message)?;
                 continue;
             }
@@ -226,8 +240,6 @@ fn serve(reader: impl BufRead, mut writer: impl Write, services: &Services) -> i
         writer.write_all(b"\n")?;
         writer.flush()?;
     }
-
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -336,6 +348,9 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
         "tilth_read" => dispatch_read(args, services).map_err(tools::cap_error),
         "tilth_search" => dispatch_search_v2(args, services),
         "tilth_write" => tool_write(args, services.session(), services.bloom(), services.cache()),
+        // Only compiled into a binary built explicitly for the release regression.
+        #[cfg(tilth_mcp_panic_probe)]
+        "tilth_panic_probe" => panic!("intentional MCP worker panic"),
         _ => Err(format!("unknown tool: {tool}")),
     };
     // Observe every dispatch — an errored call still advances/resets the
