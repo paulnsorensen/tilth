@@ -99,6 +99,15 @@ Three ergonomics rules that look arbitrary and are not:
   target path** — "no such file" for the file being created, which reads as
   nonsense.
 
+## A write must finish before the server responds
+
+The server does not apply `TILTH_TIMEOUT` to `tilth_write`. Timing out a
+worker stops waiting for it, not running it. The write could still land
+after the error, so a retry could insert the same text twice. The fork
+runs the full tagged edit and returns its receipt on the server thread.
+Reads and searches still use the deadline. See the
+[MCP thread model](../../ARCHITECTURE.md#mcp-server-srcmcprs).
+
 ## Open
 
 - Issue #175 (closed) asked for the opt-out; PR #308 added it. `all: true` replaces every exact

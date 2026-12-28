@@ -157,14 +157,13 @@ Tool dispatch is routed by name through `dispatch_tool` to
 `tilth_map` is no longer reachable through MCP or the CLI; benchmark
 data showed structural maps hurt agent task success rates.
 
-Concurrency: each `tools/call` spawns a worker thread, communicates via
-`mpsc::channel`, and waits with `recv_timeout`. The default per-tool
-timeout is 90s (`TILTH_TIMEOUT` env override). On timeout, the response
-goes back immediately with an `isError: true` payload; the worker thread
-is **abandoned** (not joined, not killed) — this is the safest option in
-Rust since cancelling a thread mid-tree-sitter-parse is unsound. A
-process-wide `ABANDONED_THREADS` counter logs to stderr once
-accumulation hits 3.
+Concurrency: reads and searches run on worker threads with a 90s timeout
+(`TILTH_TIMEOUT` env override). On timeout, the server returns
+`isError: true` and leaves the worker running. It cannot safely cancel a
+worker in the middle of a parse. A tracker logs a warning at three
+abandoned workers. `tilth_write` runs on the server thread and returns
+only after the edit finishes. A detached write could land after a
+timeout response and a caller retry could apply the edit twice.
 
 The server has one mode: `tilth_write` is always registered, and
 `tilth_read` always prints whole-file-tag output.
@@ -671,14 +670,11 @@ sends a `roots/list` request to the client. The client's response (if
 any) becomes the new working directory. This is what makes tilth work
 correctly with hosts that launch it from a non-project directory.
 
-**Per-request thread model.** Every `tools/call` is run on a fresh
-`std::thread::spawn`-ed worker. The main loop waits with
-`mpsc::recv_timeout` (90s default). On timeout, the response goes
-back; the worker is **abandoned**, not joined. There's a counter and
-a stderr warning at 3 abandoned threads. The reason this design is
-necessary: aborting a thread mid-tree-sitter-parse is unsafe, so
-"forget about it" is the only correct option short of a full async
-rewrite.
+**Per-request thread model.** The main loop waits on read and search
+workers using a crossbeam channel. It can stop waiting at the deadline
+without stopping the worker. It does not use this deadline for
+`tilth_write`: the main loop waits for the write's result before
+responding or handling the next request.
 
 **Tool definitions.** `tool_definitions()` returns the schemas
 emitted at `tools/list`. These are the canonical source for argument
@@ -786,7 +782,7 @@ tracking.
   `format_search_result`. Worth a small upstream PR once thought
   through; today it's a known workaround.
 
-- **MCP per-request thread model.** Every `tools/call` spawns a fresh
+- **MCP per-request thread model.** Reads and searches spawn a fresh
   thread; on timeout the thread is abandoned. This is correct given
   Rust's lack of safe thread cancellation, but it means a
   pathological query (regex on a giant log file, a callers search on a

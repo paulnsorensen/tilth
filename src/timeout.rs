@@ -168,8 +168,8 @@ pub(crate) enum SpawnFailure {
     Panic,
 }
 
-/// Per-request timeout for tool calls. If a tool doesn't respond within this
-/// duration, the MCP server returns a timeout error instead of hanging.
+/// Per-request timeout for tools that can be abandoned. If such a tool
+/// doesn't respond in time, the MCP server returns a timeout error.
 /// Override with `TILTH_TIMEOUT` env var (seconds). Default: 90s.
 pub(crate) fn request_timeout() -> Duration {
     let secs = std::env::var("TILTH_TIMEOUT")
