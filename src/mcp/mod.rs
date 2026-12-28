@@ -415,8 +415,8 @@ fn run_tool_with_timeout(
     })
 }
 
-/// Run `work` under `timeout`, and save the seen lines it recorded only when
-/// its response arrives in time.
+/// Run a tool and save the seen lines in its returned response.
+/// Reads and searches may time out; writes must finish before responding.
 fn run_saving_delivered_seen(
     services: &Services,
     tool_name: &str,
@@ -425,13 +425,21 @@ fn run_saving_delivered_seen(
     work: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<String, String> {
     let session = Arc::clone(&services.session);
-    let outcome = spawn_with_timeout(services.tracker(), timeout, move || {
+    let work_and_drain = move || {
         let result = work();
-        // Drain this call's seen lines in its own worker. A timed-out call's
-        // records then leave with its dropped result and are never saved.
+        // Drain before returning. A timed-out worker's records leave with
+        // its dropped result and are never saved.
         let seen = session.take_unsaved_seen();
         (result, seen)
-    });
+    };
+    let outcome = if tool_name == "tilth_write" {
+        // A timeout does not stop a worker. Never tell the caller that a
+        // write timed out while it can still land and make a retry unsafe.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work_and_drain))
+            .map_err(|_| SpawnFailure::Panic)
+    } else {
+        spawn_with_timeout(services.tracker(), timeout, work_and_drain)
+    };
 
     match outcome {
         Ok((inner, seen)) => {
@@ -520,6 +528,68 @@ mod tests {
             a["cwd"] = serde_json::json!("/");
         }
         a
+    }
+
+    /// The old timeout worker can return an error before a tagged edit lands.
+    /// A write must finish and report its receipt even with no time left.
+    #[test]
+    fn a_tagged_write_past_the_deadline_lands_once_and_reports_success() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\n").unwrap();
+        let services = Services::new();
+        let read = serde_json::json!({"cwd": dir.path(), "paths": ["a.txt"]});
+        let initial =
+            run_tool_with_timeout(&services, "tilth_read", &read, Duration::from_secs(30)).unwrap();
+        let tag = initial
+            .lines()
+            .find_map(|line| line.strip_prefix("[a.txt#")?.strip_suffix(']'))
+            .expect("tag from the first read");
+        let edit = serde_json::json!({
+            "cwd": dir.path(),
+            "edits": [{"path": "a.txt", "tag": tag,
+                "ops": [{"op": "insert_after", "line": 1, "content": "inserted"}]}]
+        });
+
+        let caller = std::thread::current().id();
+        let (release, wait) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let worker = services.clone();
+        let args = edit.clone();
+        let outcome =
+            run_saving_delivered_seen(&services, "tilth_write", &edit, Duration::ZERO, move || {
+                // If the server dispatches the edit to a timeout worker, hold
+                // the worker until the server has returned its timeout.
+                if std::thread::current().id() != caller {
+                    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                }
+                let result = dispatch_tool("tilth_write", &args, &worker);
+                finished.send(()).unwrap();
+                result
+            });
+        let bytes_at_response = std::fs::read_to_string(&path).unwrap();
+        let _ = release.send(());
+        done.recv_timeout(Duration::from_secs(30)).unwrap();
+
+        let expected = "alpha\ninserted\nbeta\n";
+        let final_bytes = std::fs::read_to_string(&path).unwrap();
+        let receipt = outcome.unwrap_or_else(|err| {
+            panic!("write returned `{err}` with {bytes_at_response:?} on disk, then left {final_bytes:?}")
+        });
+        assert_eq!(bytes_at_response, expected);
+        assert_eq!(final_bytes, expected);
+        assert!(receipt.starts_with("## a.txt\napplied\n"), "{receipt}");
+        let header = receipt
+            .lines()
+            .find(|line| line.starts_with("[a.txt#") && line.ends_with(']'))
+            .expect("new tag in the write receipt");
+        let reread =
+            run_tool_with_timeout(&services, "tilth_read", &read, Duration::from_secs(30)).unwrap();
+        assert!(reread.lines().any(|line| line == header), "{reread}");
+        assert!(reread.contains("1:alpha\n2:inserted\n3:beta"), "{reread}");
     }
 
     /// A read that times out never reaches the agent, so a later tilth process
