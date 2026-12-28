@@ -9,12 +9,41 @@ const BANNED_TERMS: [&str; 6] = [
     "fork_turns",
 ];
 
+/// The preamble covers only how to use tilth, so `## Tools` is its one section.
+/// Text between the title and that section has no heading, so it needs its own check.
 #[test]
-fn launch_preamble_has_required_headings() {
-    for heading in ["## Tools", "## Safety", "## Verification"] {
+fn launch_preamble_has_only_the_tools_section() {
+    let mut lines = Vec::new();
+    let mut headings = Vec::new();
+    for line in PREAMBLE.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        lines.push(line);
+        if line.starts_with('#') {
+            headings.push(line);
+        }
+    }
+    assert_eq!(
+        headings,
+        ["# tilth agent preamble", "## Tools"],
+        "the preamble covers only how to use tilth; general agent policy belongs to the caller"
+    );
+    assert_eq!(
+        lines[1], "## Tools",
+        "the preamble has text before its `## Tools` section"
+    );
+}
+
+/// The preamble replaces the harness prompt so that the model uses the tilth tools, not the
+/// harness's own. The harness can still offer those tools, so the preamble must name each one.
+#[test]
+fn launch_preamble_overrides_the_harness_file_tools() {
+    for tool in ["Read", "Edit", "Write", "Grep", "Glob", "apply_patch"] {
         assert!(
-            PREAMBLE.lines().any(|line| line == heading),
-            "preamble is missing heading line {heading:?}"
+            PREAMBLE.contains(&format!("`{tool}`")),
+            "the preamble does not name the harness tool {tool:?}"
         );
     }
 }

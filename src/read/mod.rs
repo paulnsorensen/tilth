@@ -646,7 +646,8 @@ pub fn read_ranges(path: &Path, ranges: &[&str], edit_mode: bool) -> Result<Stri
     for pos in memchr::memchr_iter(b'\n', buf) {
         line_offsets.push(pos + 1);
     }
-    let total = line_offsets.len();
+    // The offset after a final newline starts no line.
+    let total = line_offsets.len() - usize::from(buf.last().is_none_or(|&b| b == b'\n'));
 
     // Edit-mode sections carry the WHOLE-file content tag (not a per-slice
     // tag) so a follow-up tilth_write verifies against live file content.
@@ -1260,6 +1261,26 @@ mod tests {
             matches!(err, TilthError::InvalidQuery { .. }),
             "expected InvalidQuery for empty input, got: {err:?}"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_ranges_counts_only_source_lines() {
+        let path = write_temp("tilth_test_ranges_eof.txt", "one\ntwo\nthree\n");
+        for range in ["4-6", "4-4"] {
+            let err = read_ranges(&path, &[range], false).unwrap_err();
+            assert!(
+                err.to_string().contains("file has 3 lines"),
+                "{range}: {err}"
+            );
+        }
+        let out = read_ranges(&path, &["3-9"], false).unwrap();
+        assert!(out.contains("three"), "{out}");
+        let _ = std::fs::remove_file(&path);
+
+        let path = write_temp("tilth_test_ranges_no_newline.txt", "one\ntwo");
+        assert!(read_ranges(&path, &["2-2"], false).unwrap().contains("two"));
+        assert!(read_ranges(&path, &["3-3"], false).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -89,7 +89,9 @@ cargo fmt --check            # format check
 cargo install --path .       # install to ~/.cargo/bin/tilth
 ```
 
-CI runs `fmt --check`, `clippy -D warnings`, `cargo test`, the `tests/mcp_v2` and `tests/scripts` unittest suites, and the bash-guard self-test on every push/PR, with sccache. `just check` runs the same list. A separate `benchmark-tests` job runs the benchmark pytest suite (`pip install -r benchmark/requirements-dev.txt`; locally `just check-benchmark`). Keep `GATE_COMMANDS` in `scripts/verify.py` in step with the jobs in `.github/workflows/ci.yml`.
+CI runs `fmt --check`, `clippy -D warnings`, `cargo test`, the `tests/mcp_v2` and `tests/scripts` unittest suites, and the bash-guard self-test, with sccache. `just check` runs the same list. A separate `benchmark-tests` job runs the benchmark pytest suite (`pip install -r benchmark/requirements-dev.txt`; locally `just check-benchmark`). Keep `GATE_COMMANDS` in `scripts/verify.py` in step with the jobs in `.github/workflows/ci.yml`.
+
+Each CI job runs only when a push or PR changes its inputs. `scripts/ci-changes.sh` lists the inputs. When a test starts to read a file outside its own area, add that file there, or CI skips the test when only that file changes. Mark a benchmark test that reads files outside `benchmark/` with `@pytest.mark.repo_files`: CI runs only the marked tests when such a file changes, and the whole suite when `benchmark/` changes.
 
 ## Fork law
 
@@ -174,7 +176,9 @@ Keep a registry-absence test (`tests/mcp_v2/test_retired_tools.py`) so a removed
 
 ## Launcher preamble
 
-`tilth claude` and `tilth codex` hand the harness a bundled system prompt. `tilth preamble` prints the same text, and `tilth preamble --path` prints its cache file, so other harnesses can use it. `tilth preamble --append <FILE>` adds one empty line and the caller's file after the bundled text; `src/launch.rs` owns that join and its cache rules. The text lives in `prompts/preamble.md` and `src/launch.rs` embeds it with `include_str!`. `tests/launch_preamble.rs` guards its headings, bans personal-policy terms, and pins line 1 (`# tilth agent preamble`) and the single final newline, because callers and the join depend on them. `scripts/regen-agents-md.sh` does not read it, so `AGENTS.md` does not carry it.
+`prompts/preamble.md` covers only how to use tilth. Do not add general agent policy to it, such as communication, safety, or verification rules.
+
+`tilth claude` and `tilth codex` hand the harness a bundled system prompt. `tilth preamble` prints the same text, and `tilth preamble --path` prints its cache file, so other harnesses can use it. `tilth preamble --append <FILE>` adds one empty line and the caller's file after the bundled text; `src/launch.rs` owns that join and its cache rules. The text lives in `prompts/preamble.md` and `src/launch.rs` embeds it with `include_str!`. `tests/launch_preamble.rs` allows only the `## Tools` section, requires the names of the harness's own file tools, bans personal-policy terms, and pins line 1 (`# tilth agent preamble`) and the single final newline, because callers and the join depend on them. `scripts/regen-agents-md.sh` does not read it, so `AGENTS.md` does not carry it; the script's header repeats the rule above in `AGENTS.md`.
 
 ## MCP instructions
 

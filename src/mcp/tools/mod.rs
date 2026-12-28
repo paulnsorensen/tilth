@@ -4,7 +4,9 @@ mod search_v2;
 mod write;
 
 pub(super) use definitions::tool_definitions;
-pub(super) use read::tool_read;
+pub(super) use read::{cap_error, tool_read};
+#[cfg(test)]
+pub(super) use read::{escaped_len, HOST_VISIBLE_MAX};
 pub(super) use search_v2::tool_search_v2;
 pub(super) use write::tool_write;
 

@@ -30,6 +30,12 @@ STREAMS = Path(__file__).parent / "fixtures" / "streams"
 # Fixture projects hold their own test files; they are data, not this suite's tests.
 collect_ignore_glob = ["fixtures/*"]
 
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "repo_files: reads files outside benchmark/; CI runs it when they change (scripts/ci-changes.sh)")
+
+
 # A runner behavior receives the cell's tee path and returns the cell cost, or raises.
 Behavior = Callable[[Path], float]
 

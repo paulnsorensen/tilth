@@ -331,22 +331,9 @@ fn append_nudge(body: String, tip: Option<String>) -> String {
 /// Execute a tool by name with the given arguments. Returns formatted output or error string.
 /// No classifier involved — the caller specifies the tool explicitly.
 fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String, String> {
-    // Budget validation only applies to tools that honour the budget param.
-    // tilth_write ignores budget; rejecting budget:0 for it
-    // produces a confusing read-oriented error on non-read operations.
-    let budget_aware = tool == "tilth_read";
-    if budget_aware {
-        if let Some(b) = args.get("budget") {
-            if !matches!(b.as_u64(), Some(n) if n >= 1) {
-                return Err(format!(
-                    "budget must be a positive integer ≥ 1 (got {b}); omit it for the default {}",
-                    crate::budget::DEFAULT_BUDGET
-                ));
-            }
-        }
-    }
     let result = match tool {
-        "tilth_read" => tool_read(args, services.cache(), services.session()),
+        // Every read error leaves here, so none can pass the host display limit.
+        "tilth_read" => dispatch_read(args, services).map_err(tools::cap_error),
         "tilth_search" => dispatch_search_v2(args, services),
         "tilth_write" => tool_write(args, services.session(), services.bloom(), services.cache()),
         _ => Err(format!("unknown tool: {tool}")),
@@ -362,6 +349,20 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
         services.session().nudge(tool, args, result.is_ok())
     };
     result.map(|body| append_nudge(body, tip))
+}
+
+/// Check `budget`, then read. Only `tilth_read` honours the budget, so
+/// `tilth_write` never gets this read-oriented error.
+fn dispatch_read(args: &Value, services: &Services) -> Result<String, String> {
+    if let Some(b) = args.get("budget") {
+        if !matches!(b.as_u64(), Some(n) if n >= 1) {
+            return Err(format!(
+                "budget must be a positive integer ≥ 1 (got {b}); omit it for the default {}",
+                crate::budget::DEFAULT_BUDGET
+            ));
+        }
+    }
+    tool_read(args, services.cache(), services.session())
 }
 
 fn dispatch_search_v2(args: &Value, services: &Services) -> Result<String, String> {
@@ -1274,6 +1275,84 @@ mod tests {
         );
     }
 
+    /// Every `tilth_read` error that repeats an oversized input leaves
+    /// dispatch cut to the host display limit, with the same marker.
+    #[test]
+    fn oversize_read_errors_are_capped_at_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.path().join("a.md"), "# Title\nbody\n").unwrap();
+        let services = Services::new();
+        let long = "a".repeat(60_000);
+        let missing = format!("{long}.rs");
+        let cases = [
+            (
+                "budget",
+                serde_json::json!({"paths": ["a.rs"], "cwd": cwd, "budget": long}),
+            ),
+            (
+                "mode",
+                serde_json::json!({"paths": ["a.rs"], "cwd": cwd, "mode": long}),
+            ),
+            (
+                "relative cwd",
+                serde_json::json!({"paths": ["a.rs"], "cwd": long}),
+            ),
+            (
+                "parent dir",
+                serde_json::json!({"paths": [format!("../{long}.rs")], "cwd": cwd}),
+            ),
+            (
+                "missing path",
+                serde_json::json!({"paths": [missing], "cwd": cwd}),
+            ),
+            (
+                "missing path, range",
+                serde_json::json!({"paths": [format!("{missing}#1-2")], "cwd": cwd}),
+            ),
+            (
+                "missing path, signature",
+                serde_json::json!({"paths": [missing], "cwd": cwd, "mode": "signature"}),
+            ),
+            (
+                "missing path, stripped",
+                serde_json::json!({"paths": [missing], "cwd": cwd, "mode": "stripped"}),
+            ),
+            (
+                "missing symbol",
+                serde_json::json!({"paths": [format!("a.rs#{long}")], "cwd": cwd}),
+            ),
+            (
+                "missing heading",
+                serde_json::json!({"paths": [format!("a.md## {long}")], "cwd": cwd}),
+            ),
+        ];
+        for (case, args) in cases {
+            let err = dispatch_tool("tilth_read", &args, &services).expect_err(case);
+            let head = &err[..err.len().min(200)];
+            assert!(
+                tools::escaped_len(&err) <= tools::HOST_VISIBLE_MAX,
+                "{case}: {} bytes: {head}",
+                err.len()
+            );
+            assert!(err.contains(&long[..1000]), "{case}: {head}");
+            assert!(
+                err.ends_with("(error cut at the host display limit)"),
+                "{case}"
+            );
+        }
+        // A short error passes through unchanged.
+        let args = serde_json::json!({"paths": ["a.rs"], "cwd": cwd, "budget": 0});
+        assert_eq!(
+            dispatch_tool("tilth_read", &args, &services).unwrap_err(),
+            format!(
+                "budget must be a positive integer ≥ 1 (got 0); omit it for the default {}",
+                crate::budget::DEFAULT_BUDGET
+            )
+        );
+    }
+
     fn incremental_request(services: &Services, path: &std::path::Path, ops: &Value) -> Value {
         let read = serde_json::json!({
             "cwd": path.parent().unwrap(), "paths": [path], "mode": "full"
@@ -1592,12 +1671,14 @@ mod tests {
     /// AGENTS.md is the human-facing copy of the embedded prompt file,
     /// generated by scripts/regen-agents-md.sh. Reproduce the regen composition
     /// here and fail on drift so an edit to prompts/ without a regen (or vice
-    /// versa) is caught.
+    /// versa) is caught. The header also holds the repository rule on the
+    /// preamble, which `SERVER_INSTRUCTIONS` must not carry.
     #[test]
     fn agents_md_matches_prompt_sources() {
         const AGENTS_MD: &str = include_str!("../../AGENTS.md");
+        const PREAMBLE_RULE: &str = "Rule for changes to the tilth repository: `prompts/preamble.md` covers only how to use tilth. Do not add general agent policy to it, such as communication, safety, or verification rules.";
         let expected = format!(
-            "<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n{SERVER_INSTRUCTIONS}\n"
+            "<!-- generated from prompts/mcp.md by scripts/regen-agents-md.sh — do not edit directly -->\n\n{PREAMBLE_RULE}\n\n{SERVER_INSTRUCTIONS}\n"
         );
         assert_eq!(
             AGENTS_MD.trim_end(),

@@ -19,7 +19,15 @@ python3 scripts/tilth-bash-guard --self-test
 The markdown job checks `prompts/` and `AGENTS.md`.
 It also verifies that the regeneration script leaves `AGENTS.md` unchanged.[^1]
 
+CI runs each job only when a change touches its inputs, which `scripts/ci-changes.sh` lists.[^26]
+The filter is a job condition, not a workflow `paths` filter, because `check` is a required status check.
+GitHub leaves a required check pending when its workflow does not start, but counts a job that its own `if` skips as passed.[^27]
+A test that reads a new path outside its area needs that path in the script.
+Benchmark tests that read files outside `benchmark/` carry the `repo_files` marker, so a `src/` change runs those tests instead of the whole suite.
+The whole suite takes 10 to 17 minutes in CI; the marker selects 29 of its 2,771 tests.[^26]
 
+[^26]: `scripts/ci-changes.sh`; `tests/scripts/test_ci_changes.py`; `.github/workflows/ci.yml`. CI job times from five successful runs on 2026-12-26: `benchmark-tests` 604 to 1,028 seconds, `check` 107 to 155 seconds.
+[^27]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
 
 Keep research worktrees outside the checkout under test.
 A nested upstream worktree under `.context/` appears in repository-wide search results despite the directory's ignored status.

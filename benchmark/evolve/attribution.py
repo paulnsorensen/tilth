@@ -47,9 +47,8 @@ HINTS = {
     "tilth_read_batched_4plus": "prompts/tools/read.md", "search_output": "src_patch",
     "write_errors": "prompts/tools/write.md", "read_breadth": "prompts/mcp.md",
 }
-# In a --preamble run the preamble is the agent's system prompt. It asks the agent to read callers and helpers
-# before an edit, so it steers breadth, and it tells the agent that shell is not a content reader, so it steers
-# how often the strict hook denies a Bash call.
+# In a --preamble run the preamble is the agent's whole system prompt, so it steers how the agent reads. It also
+# tells the agent not to read files with shell, so it steers how often the strict hook denies a Bash call.
 PREAMBLE_HINTS = {**HINTS, "read_breadth": PREAMBLE, "hook_denials": PREAMBLE}
 _SECTION_ERROR = re.compile(r"^error:", re.M)
 _BENCH_ROOT = re.compile(r"^/tmp/tilth-benchmark-[^/]+/repo/")
