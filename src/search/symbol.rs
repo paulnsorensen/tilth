@@ -229,6 +229,7 @@ fn search_with_limits(
         files_unreadable: defs_unreadable.max(usages_unreadable),
         facet_totals: totals,
         secret_hidden,
+        content_scan: None,
     })
 }
 

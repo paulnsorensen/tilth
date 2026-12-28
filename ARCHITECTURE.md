@@ -239,6 +239,14 @@ identifiers are an explicit `InvalidQuery` error. Below 2 is "just look
 up the one symbol." This explicit gate prevents collisions with regex
 (`/foo,bar/`) and brace globs (`*.{rs,ts}`).
 
+Literal and regex text scans stream large files, including minified ones.
+They search at most the first 500,000 decoded bytes per physical line, then
+resume at the next line. Results flag unsearched tails and show the first
+affected line in up to three files. Long hits use a UTF-8 window around the
+first match. A window is not a seen line and does not carry an edit tag.
+Structural search and context still use their existing file size and
+minification filters.
+
 Token budgeting (`budget::apply`) is a final filter applied to whatever
 string came out of the dispatch. It walks the output and snips off
 content past the budget; the entry-format header is preserved so the

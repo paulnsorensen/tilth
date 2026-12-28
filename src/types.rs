@@ -154,6 +154,26 @@ pub struct SearchResult {
     /// Matches left out because their file is on the secrets denylist. The
     /// renderer reports only this count, never the paths or line numbers.
     pub secret_hidden: usize,
+    pub content_scan: Option<ContentScan>,
+}
+
+impl SearchResult {
+    pub(crate) fn has_unsearched_line_tails(&self) -> bool {
+        self.content_scan
+            .as_ref()
+            .is_some_and(|scan| scan.files_truncated > 0)
+    }
+}
+
+/// Coverage of a literal or regex scan.
+#[derive(Debug, Default)]
+pub struct ContentScan {
+    pub files_matched_glob: usize,
+    pub files_searched: usize,
+    /// Non-binary, non-secret files with one or more lines over the scan limit.
+    pub files_truncated: usize,
+    /// A bounded sample of files and each one's first overlong line.
+    pub first_truncated_lines: Vec<(PathBuf, u64)>,
 }
 
 /// Pre-cap counts per subfacet. Defaults to all-zero for callers that don't

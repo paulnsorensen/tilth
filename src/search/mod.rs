@@ -25,6 +25,7 @@ pub mod scope;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -107,6 +108,28 @@ pub(crate) fn secret_hidden_note(hidden: usize) -> String {
 fn push_secret_hidden_note(out: &mut String, hidden: usize) {
     if hidden > 0 {
         let _ = write!(out, "\n\n> {}", secret_hidden_note(hidden));
+    }
+}
+
+fn push_unsearched_line_tails(out: &mut String, result: &SearchResult) {
+    let Some(scan) = result
+        .content_scan
+        .as_ref()
+        .filter(|scan| scan.files_truncated > 0)
+    else {
+        return;
+    };
+    let _ = write!(
+        out,
+        "\n\n> Partial search: only the first 500,000 bytes of each line were searched. Unsearched line tails in {} file(s). First affected line per listed file:",
+        scan.files_truncated
+    );
+    for (path, line) in &scan.first_truncated_lines {
+        let _ = write!(
+            out,
+            "\n> {}:{line}",
+            rel(path, &result.scope).escape_debug()
+        );
     }
 }
 
@@ -255,9 +278,7 @@ fn exact_glob_target(scope: &Path, glob: Option<&str>) -> Option<PathBuf> {
     target.is_file().then_some(target)
 }
 
-/// Upper bound on file size searched by content/regex walkers. Files larger
-/// than this skip on stat alone. Shared so `content::search` and
-/// `count_files_for_empty` stay aligned.
+/// File size cap for structural search and context reads, not for text scans.
 pub(crate) const MAX_SEARCH_FILE_SIZE: u64 = 500_000;
 
 /// Why a walk entry is not searched. Callers that report partial scans
@@ -301,8 +322,7 @@ pub(crate) fn classify_walk_entry(
     Ok(meta)
 }
 
-/// `classify_walk_entry` for the content and symbol search walkers: unwraps
-/// the walker result and returns the path and its stat'd size on acceptance.
+/// Unwrap a symbol-search walk entry and return its path and stat'd size.
 pub(crate) fn accept_walk_entry(
     entry: Result<ignore::DirEntry, ignore::Error>,
 ) -> Option<(std::path::PathBuf, u64, Option<std::fs::Metadata>)> {
@@ -312,11 +332,7 @@ pub(crate) fn accept_walk_entry(
     Some((entry.into_path(), file_size, meta))
 }
 
-/// Stat-only file filter used before searching: drop files whose names mark
-/// them as minified (`.min.js`, `app-min.css`) or whose size exceeds the
-/// search cap. `content::search` layers a heavier byte-content minified
-/// detector on top once it has the file bytes; this helper is the cheap
-/// shared subset that `count_files_for_empty` can call without reading.
+/// Apply the stat-only subset of the symbol walk's filters for an empty result.
 fn passes_stat_filter(path: &Path) -> bool {
     if path
         .file_name()
@@ -333,13 +349,9 @@ fn passes_stat_filter(path: &Path) -> bool {
     true
 }
 
-/// Files-matched-glob and files-searched counts for the empty-result header.
-/// Re-walks the scope with the same glob the search used, applying only the
-/// cheap stat-only skip rules (`passes_stat_filter`). `files_searched` is
-/// therefore an upper bound: the real search additionally skips byte-content
-/// minified files and (for symbol search) files with no tree-sitter grammar,
-/// so it may search fewer files than reported here. Only runs when matches is
-/// empty, so the extra walk is rare on hot paths.
+/// Estimate files matched and searched for an empty symbol result. The cheap
+/// stat-only filter cannot exclude minified-by-content files or count only
+/// the files with a tree-sitter grammar, so files searched is an upper bound.
 fn count_files_for_empty(scope: &Path, glob: Option<&str>) -> (usize, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -502,7 +514,7 @@ pub fn search_multi_symbol_expanded(
             &mut out,
             &mut segments,
             &mut seen,
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
         if result.total_found > result.matches.len() {
             let omitted = result.total_found - result.matches.len();
@@ -805,6 +817,20 @@ fn write_hidden_tail(out: &mut String, shown: usize, total: usize, kind: &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RenderLimits {
+    budget_tokens: u64,
+    bounded_text: bool,
+}
+
+impl RenderLimits {
+    fn structural(budget_tokens: u64) -> Self {
+        Self {
+            budget_tokens,
+            bounded_text: false,
+        }
+    }
+}
 /// Format match entries with optional expansion.
 /// Groups consecutive usage matches in the same enclosing function to reduce token noise.
 /// Shared expand state enables cross-query dedup in multi-symbol search.
@@ -819,7 +845,7 @@ fn format_matches(
     out: &mut String,
     segments: &mut Vec<(i64, usize, usize)>,
     seen: &mut Vec<(usize, SeenEntry)>,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) {
     // Multi-file: one expand per unique file. Single-file: sequential per-match.
     // expanded_files may contain entries from prior queries (cross-query dedup).
@@ -846,13 +872,13 @@ fn format_matches(
                 multi_file,
                 out,
                 seen,
-                budget_tokens,
+                limits,
             );
             segments.push((i64::from(group[0].def_weight), start, out.len()));
         } else {
             // Multiple usages collapsed into one entry
             let start = out.len();
-            format_grouped_usages(group, scope, cache, session, out, seen, budget_tokens);
+            format_grouped_usages(group, scope, cache, session, out, seen, limits);
             let value = group
                 .iter()
                 .map(|m| i64::from(m.def_weight))
@@ -920,27 +946,57 @@ fn group_matches<'a>(matches: &'a [Match], cache: &OutlineCache) -> Vec<Vec<&'a 
     groups
 }
 
+/// Only small, non-minified text files are eligible for structural context.
+fn read_context_source(path: &Path) -> Option<String> {
+    if !passes_stat_filter(path) {
+        return None;
+    }
+    let mut source = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_SEARCH_FILE_SIZE + 1)
+        .read_to_string(&mut source)
+        .ok()?;
+    let size = source.len() as u64;
+    let bytes = source.as_bytes();
+    if size > MAX_SEARCH_FILE_SIZE
+        || crate::lang::detection::is_binary(bytes)
+        || (size >= crate::lang::detection::MINIFIED_CHECK_THRESHOLD
+            && crate::lang::detection::is_minified_by_content(bytes))
+    {
+        return None;
+    }
+    Some(source)
+}
+
+fn wider_than_search_window(line: &str) -> bool {
+    line.chars().nth(content::WINDOW_CHARS).is_some()
+}
+
 /// The whole file of a hit in a small file as `N:content` lines, with its last
 /// line number. `None` when the file is too large, unreadable, or the block
 /// would take more than half the response budget on top of what `out` holds.
 fn whole_file_block(
     m: &Match,
     out_len: usize,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) -> Option<(String, u32, String)> {
     // `file_lines` is a bytes/40 estimate, so bound the read by size and count
     // the real lines below.
     if fs::metadata(&m.path).ok()?.len() > u64::from(WHOLE_FILE_MAX_LINES) * 400 {
         return None;
     }
-    let content = fs::read_to_string(&m.path).ok()?;
+    let content = read_context_source(&m.path)?;
     let last = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-    if last == 0 || last > WHOLE_FILE_MAX_LINES {
+    if last == 0
+        || last > WHOLE_FILE_MAX_LINES
+        || (limits.bounded_text && content.lines().any(wider_than_search_window))
+    {
         return None;
     }
     let numbered = crate::edit::tag::render_numbered_slice(&content, 1);
     let block = format!("\n{}", numbered.strip_suffix('\n').unwrap_or(&numbered));
-    if estimate_tokens((out_len + block.len()) as u64) > budget_tokens / 2 {
+    if estimate_tokens((out_len + block.len()) as u64) > limits.budget_tokens / 2 {
         return None;
     }
     Some((block, last, content))
@@ -967,7 +1023,7 @@ fn construct_context(
     source: &str,
     cache: &OutlineCache,
     out_len: usize,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) -> Option<(String, Vec<(u32, u32)>)> {
     let found =
         scope::bounded_construct_spans(path, source, lines, CONSTRUCT_CONTEXT_MAX_LINES, cache);
@@ -993,11 +1049,14 @@ fn construct_context(
     for &(start, end) in &merged {
         for n in start..=end {
             let text = source_lines.get((n as usize).checked_sub(1)?)?;
+            if limits.bounded_text && wider_than_search_window(text) {
+                return None;
+            }
             let marker = if mark == Some(n) { "-> " } else { "" };
             let _ = write!(block, "\n{marker}{n}:{text}");
         }
     }
-    if estimate_tokens((out_len + block.len()) as u64) > budget_tokens / 2 {
+    if estimate_tokens((out_len + block.len()) as u64) > limits.budget_tokens / 2 {
         return None;
     }
     Some((block, merged))
@@ -1013,7 +1072,7 @@ fn format_grouped_usages(
     session: Option<&Session>,
     out: &mut String,
     seen: &mut Vec<(usize, SeenEntry)>,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) {
     let first = group[0];
     let path_str = rel(&first.path, scope);
@@ -1022,7 +1081,12 @@ fn format_grouped_usages(
     let lines: Vec<u32> = group.iter().map(|m| m.line).collect();
     let line_str = format_line_list(&lines);
 
-    let scope_label = enclosing_scope_label(&first.path, first.line, cache);
+    let content = (!is_secret_match(first))
+        .then(|| read_context_source(&first.path))
+        .flatten();
+    let scope_label = content
+        .as_ref()
+        .and_then(|_| enclosing_scope_label(&first.path, first.line, cache));
 
     let _ = write!(out, "\n\n### {path_str}");
     let tag_at = out.len();
@@ -1039,7 +1103,6 @@ fn format_grouped_usages(
         return;
     }
 
-    let content = fs::read_to_string(&first.path).ok();
     let source = content.as_deref().filter(|source| {
         let source_lines: Vec<&str> = source.lines().collect();
         group
@@ -1047,15 +1110,7 @@ fn format_grouped_usages(
             .all(|m| source_lines.get(m.line.saturating_sub(1) as usize) == Some(&m.text.as_str()))
     });
     let context = source.and_then(|source| {
-        construct_context(
-            &first.path,
-            &lines,
-            None,
-            source,
-            cache,
-            out.len(),
-            budget_tokens,
-        )
+        construct_context(&first.path, &lines, None, source, cache, out.len(), limits)
     });
     let shown = if let Some((block, spans)) = context {
         out.push_str(&block);
@@ -1157,7 +1212,7 @@ fn push_hit_preview(
     m: &Match,
     source: Option<&str>,
     cache: &OutlineCache,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) {
     let context = source.and_then(|source| {
         construct_context(
@@ -1167,7 +1222,7 @@ fn push_hit_preview(
             source,
             cache,
             out.len(),
-            budget_tokens,
+            limits,
         )
     });
     if let Some((block, spans)) = context {
@@ -1205,7 +1260,7 @@ fn format_single_match(
     multi_file: bool,
     out: &mut String,
     seen: &mut Vec<(usize, SeenEntry)>,
-    budget_tokens: u64,
+    limits: RenderLimits,
 ) {
     let kind = if m.impl_target.is_some() {
         "impl"
@@ -1215,12 +1270,24 @@ fn format_single_match(
         "usage"
     };
 
-    // For usages, append the enclosing function/section if we can recover one.
+    let usage = !m.is_definition && m.impl_target.is_none();
+    let usage_source = (limits.bounded_text && usage && !is_secret_match(m))
+        .then(|| read_context_source(&m.path))
+        .flatten();
+    // An incomplete line is only a location and a text preview. It cannot
+    // carry a tag, be expanded, or supply source for an outline.
+    let preview_only = limits.bounded_text
+        && usage
+        && usage_source
+            .as_deref()
+            .and_then(|source| source.lines().nth(m.line.saturating_sub(1) as usize))
+            .map(str::trim_end)
+            != Some(m.text.as_str());
     // Definitions and impls already are the named scope.
-    let scope_suffix = if m.is_definition || m.impl_target.is_some() {
-        String::new()
-    } else {
+    let scope_suffix = if usage && !preview_only && !is_secret_match(m) {
         enclosing_scope_label(&m.path, m.line, cache).map_or_default(|s| format!(" in {s}"))
+    } else {
+        String::new()
     };
 
     // Show line range for definitions with def_range, otherwise just the line.
@@ -1242,6 +1309,11 @@ fn format_single_match(
     // they would inline credentials. The agent can `tilth_read` it deliberately.
     if is_secret_match(m) {
         out.push_str(SECRET_REDACTION_NOTICE);
+        return;
+    }
+
+    if preview_only {
+        let _ = write!(out, "\n-> [{}]   {}", m.line, m.text);
         return;
     }
 
@@ -1326,15 +1398,17 @@ fn format_single_match(
     // Only a session-backed (taggable) search does this; every later hit falls
     // through to its preview.
     let whole_file = if session.is_some() && !fence_will_follow && !whole_file_printed(seen) {
-        whole_file_block(m, out.len(), budget_tokens)
+        whole_file_block(m, out.len(), limits)
     } else {
         None
     };
 
     let preview_content = if !fence_will_follow && whole_file.is_none() {
-        fs::read_to_string(&m.path).ok().filter(|source| {
-            source.lines().nth(m.line.saturating_sub(1) as usize) == Some(m.text.as_str())
-        })
+        usage_source
+            .or_else(|| read_context_source(&m.path))
+            .filter(|source| {
+                source.lines().nth(m.line.saturating_sub(1) as usize) == Some(m.text.as_str())
+            })
     } else {
         None
     };
@@ -1361,7 +1435,7 @@ fn format_single_match(
                 m,
                 preview_content.as_deref(),
                 cache,
-                budget_tokens,
+                limits,
             );
         }
     } else if let Some(context) = outline_context_for_match(&m.path, m.line, cache) {
@@ -1375,7 +1449,7 @@ fn format_single_match(
                 m,
                 preview_content.as_deref(),
                 cache,
-                budget_tokens,
+                limits,
             );
         }
     } else if !fence_will_follow {
@@ -1387,7 +1461,7 @@ fn format_single_match(
             m,
             preview_content.as_deref(),
             cache,
-            budget_tokens,
+            limits,
         );
     }
 
@@ -1406,7 +1480,8 @@ fn format_single_match(
         } else {
             let skip = multi_file && expanded_files.contains(&m.path);
             if !skip {
-                if let Some((code, content, printed)) = expand_match(m, scope) {
+                if let Some((code, content, printed)) = expand_match(m, scope, limits.bounded_text)
+                {
                     if m.is_definition && m.def_range.is_some() {
                         if let (Some(s), Some(revision)) = (session, &current_revision) {
                             s.record_expand(&m.path, m.line, revision.clone());
@@ -1750,7 +1825,7 @@ fn basename_file_outline(
     }
 
     // Read file and generate outline
-    let content = std::fs::read_to_string(&matched_path).ok()?;
+    let content = read_context_source(&matched_path)?;
     let file_type = crate::lang::detect_file_type(&matched_path);
 
     let outline =
@@ -1818,7 +1893,10 @@ fn format_search_result_seen(
     budget: Option<u64>,
 ) -> Result<(String, Vec<SeenEntry>), TilthError> {
     if result.matches.is_empty() {
-        let (files_matched_glob, files_searched) = count_files_for_empty(&result.scope, glob);
+        let (files_matched_glob, files_searched) = result.content_scan.as_ref().map_or_else(
+            || count_files_for_empty(&result.scope, glob),
+            |scan| (scan.files_matched_glob, scan.files_searched),
+        );
         let mut out = format::search_empty_header(
             &result.query,
             &result.scope,
@@ -1828,6 +1906,7 @@ fn format_search_result_seen(
             result.files_unreadable,
             kind,
         );
+        push_unsearched_line_tails(&mut out, result);
         push_secret_hidden_note(&mut out, result.secret_hidden);
         return Ok((out, Vec::new()));
     }
@@ -1840,11 +1919,16 @@ fn format_search_result_seen(
         result.files_unreadable,
     );
     let mut out = header;
+    push_unsearched_line_tails(&mut out, result);
     let mut expand_remaining = expand;
     let mut expanded_files = HashSet::new();
     let mut segments: Vec<(i64, usize, usize)> = Vec::new();
     let mut seen: Vec<(usize, SeenEntry)> = Vec::new();
     let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
+    let limits = RenderLimits {
+        budget_tokens,
+        bounded_text: result.content_scan.is_some(),
+    };
 
     // File-level retrieval: when a file basename matches the query exactly,
     // prepend a compact outline so the agent gets file-level context first.
@@ -1881,7 +1965,7 @@ fn format_search_result_seen(
                 &mut out,
                 &mut segments,
                 &mut seen,
-                budget_tokens,
+                limits,
             );
             write_hidden_tail(
                 &mut out,
@@ -1908,7 +1992,7 @@ fn format_search_result_seen(
                 &mut out,
                 &mut segments,
                 &mut seen,
-                budget_tokens,
+                limits,
             );
             write_hidden_tail(
                 &mut out,
@@ -1928,7 +2012,10 @@ fn format_search_result_seen(
             // expand budget is consumed.
             let mut test_files: Vec<(&Path, Option<String>, Vec<&Match>)> = Vec::new();
             for m in &faceted.tests {
-                let label = enclosing_scope_label(&m.path, m.line, cache);
+                let label = (!is_secret_match(m)
+                    && (!limits.bounded_text || read_context_source(&m.path).is_some()))
+                .then(|| enclosing_scope_label(&m.path, m.line, cache))
+                .flatten();
                 match test_files
                     .iter_mut()
                     .find(|(path, scope, _)| *path == m.path && *scope == label)
@@ -1946,7 +2033,7 @@ fn format_search_result_seen(
                     session,
                     &mut out,
                     &mut seen,
-                    budget_tokens,
+                    limits,
                 );
                 let value = group
                     .iter()
@@ -1975,7 +2062,7 @@ fn format_search_result_seen(
                 &mut out,
                 &mut segments,
                 &mut seen,
-                budget_tokens,
+                limits,
             );
             write_hidden_tail(
                 &mut out,
@@ -2002,7 +2089,7 @@ fn format_search_result_seen(
                 &mut out,
                 &mut segments,
                 &mut seen,
-                budget_tokens,
+                limits,
             );
             write_hidden_tail(
                 &mut out,
@@ -2024,7 +2111,7 @@ fn format_search_result_seen(
             &mut out,
             &mut segments,
             &mut seen,
-            budget_tokens,
+            limits,
         );
 
         // Global hidden-tail only on the linear path. The faceted path emits
@@ -2073,8 +2160,8 @@ fn format_search_result_seen(
 /// For definitions: use tree-sitter node range (`def_range`).
 /// For usages: ±10 lines around the match.
 /// The third value lists the line numbers the fence prints.
-fn expand_match(m: &Match, scope: &Path) -> Option<(String, String, Vec<u32>)> {
-    let content = fs::read_to_string(&m.path).ok()?;
+fn expand_match(m: &Match, scope: &Path, bounded_text: bool) -> Option<(String, String, Vec<u32>)> {
+    let content = read_context_source(&m.path)?;
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
 
@@ -2125,6 +2212,10 @@ fn expand_match(m: &Match, scope: &Path) -> Option<(String, String, Vec<u32>)> {
         let idx = (i - 1) as usize;
         if idx < lines.len() {
             let line = lines[idx];
+            if bounded_text && wider_than_search_window(line) {
+                let _ = write!(out, "\n{i:>4} | …");
+                continue;
+            }
             let is_blank = line.trim().is_empty();
 
             // Skip consecutive blank lines (keep first, drop rest)
@@ -2193,12 +2284,14 @@ fn get_outline_str(path: &std::path::Path, cache: &OutlineCache) -> Option<std::
         return None;
     }
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 500_000 {
+    if meta.len() > MAX_SEARCH_FILE_SIZE {
         return None;
     }
     Some(
         cache.get_or_compute_disk_with_metadata(path, OutlineMode::Full, &meta, || {
-            let content = std::fs::read_to_string(path).unwrap_or_default();
+            let Some(content) = read_context_source(path) else {
+                return String::new();
+            };
             let buf = content.as_bytes();
             read::outline::generate_cached(path, file_type, &content, buf, false, cache)
         }),
@@ -2275,7 +2368,7 @@ fn markdown_enclosing_scope(path: &std::path::Path, match_line: u32) -> Option<S
     if match_line == 0 {
         return None;
     }
-    let content = std::fs::read_to_string(path).ok()?;
+    let content = read_context_source(path)?;
     let tree = crate::lang::outline::parse_markdown(&content)?;
     let lines: Vec<&str> = content.lines().collect();
     let mut best: Option<(tree_sitter::Node, u32)> = None;
@@ -3585,7 +3678,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         assert!(
@@ -3639,7 +3732,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         let needle = "pub fn exit_code(&self) -> i32 {";
@@ -3763,7 +3856,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         assert!(
@@ -3824,7 +3917,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         // Cap is 40 lines; expect 60 - 40 = 20 truncated.
@@ -3900,7 +3993,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         // Body lines beyond the cap must still be trimmed.
@@ -3978,7 +4071,7 @@ mod tests {
             None,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         assert!(
@@ -4027,7 +4120,7 @@ mod tests {
             None,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         assert!(
@@ -4076,7 +4169,7 @@ mod tests {
             &m,
             Some(source),
             &cache,
-            budget_tokens,
+            RenderLimits::structural(budget_tokens),
         );
         out
     }
@@ -4139,7 +4232,7 @@ mod tests {
             &mut out,
             &mut segments,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         // One segment per match (all singletons — definitions are never grouped).
@@ -4217,7 +4310,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         let (baseline, saved) = session.savings();
@@ -4277,7 +4370,7 @@ mod tests {
             false,
             &mut out,
             &mut Vec::new(),
-            crate::budget::DEFAULT_BUDGET,
+            RenderLimits::structural(crate::budget::DEFAULT_BUDGET),
         );
 
         let (baseline, saved) = session.savings();
@@ -4291,7 +4384,7 @@ mod tests {
     fn budget_dropped_blocks_are_not_returned_as_seen() {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["one.txt", "two.txt"] {
-            let pad = "x".repeat(1500);
+            let pad = "x".repeat(content::WINDOW_CHARS - "needle ".len());
             std::fs::write(tmp.path().join(name), format!("needle {pad}\n")).unwrap();
         }
         let result = search_content_raw("needle", tmp.path(), None).unwrap();
@@ -4307,7 +4400,7 @@ mod tests {
             0,
             format::EmptyHint::Merged,
             None,
-            Some(450),
+            Some(150),
         )
         .unwrap();
         assert_eq!(out.matches("### ").count(), 1, "{out}");
@@ -4367,6 +4460,44 @@ mod tests {
         assert_eq!(out.matches("probe_test.js").count(), 2, "{out}");
     }
 
+    #[test]
+    fn minified_text_hits_in_the_tests_facet_stay_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("other.txt"), "release marker\n".repeat(5)).unwrap();
+        std::fs::write(
+            tmp.path().join("probe_test.min.js"),
+            format!(
+                "function scope_name() {{\nlet x = \"{} release marker {} private_tail\";\n}}\n",
+                "a".repeat(900),
+                "b".repeat(900),
+            ),
+        )
+        .unwrap();
+        let result = search_content_raw("release marker", tmp.path(), None).unwrap();
+        assert_eq!(result.total_found, 6);
+        let cache = OutlineCache::new();
+        let session = Session::new();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let (out, seen) = format_search_result_seen(
+            &result,
+            &cache,
+            Some(&session),
+            &bloom,
+            1,
+            format::EmptyHint::Merged,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(out.contains("## Tests"), "{out}");
+        assert!(out.contains("probe_test.min.js:2"), "{out}");
+        assert!(!out.contains("private_tail"), "{out}");
+        assert!(!out.contains("scope_name"), "{out}");
+        assert!(!seen.is_empty());
+        assert!(seen
+            .iter()
+            .all(|entry| !entry.path.ends_with("probe_test.min.js")));
+    }
     /// Regression for the hardcoded-`DEFAULT_BUDGET` bug: `fit_to_budget` must
     /// receive the caller's real `budget` instead of always being called with
     /// `crate::budget::DEFAULT_BUDGET` (`24_000`). Fixture: one real definition

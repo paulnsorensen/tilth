@@ -4,6 +4,7 @@ A small file prints whole, so any line of it is editable straight from the
 search tag. A large file prints only the matched line, so an edit on an
 unprinted line is rejected.
 """
+import json
 import re
 import tempfile
 import unittest
@@ -77,6 +78,94 @@ class EditReadySearch(unittest.TestCase):
         self.assertFalse(harness.tool_is_error(written), harness.tool_result_text(written))
         expected = source.replace("    return last_line", "    return done").encode()
         self.assertEqual(target.read_bytes(), expected)
+
+    def test_bounded_search_finds_large_and_minified_text_through_mcp(self):
+        (self.root / "service.log").write_text(
+            "header\nrelease marker 42\n" + "ordinary log line\n" * 32_000
+        )
+        (self.root / "app.min.js").write_text(
+            "const pad = '" + "é" * 60_000 + "'; const label = 'release marker 42';",
+            encoding="utf-8",
+        )
+        found = harness.search_call(self.cwd, [
+            {"query": "release marker 42"}, {"query": r"release marker \d+"},
+        ])
+        self.assertFalse(harness.tool_is_error(found))
+        entries = json.loads(harness.tool_result_text(found))["results"]
+        self.assertEqual([entry["resolved_as"] for entry in entries], ["literal", "regex"])
+        for entry in entries:
+            self.assertEqual(entry["status"], "ok")
+            self.assertEqual(entry["completeness"], "complete")
+            self.assertEqual(entry["total_found"], 2)
+            self.assertIn("service.log:2", entry["preview"])
+            self.assertIn("app.min.js:1", entry["preview"])
+            self.assertLess(len(entry["preview"]), 1_000)
+
+    def test_bounded_search_window_does_not_authorize_an_edit_to_its_line(self):
+        target = self.root / "wide.txt"
+        source = "é" * 650 + " release marker 42 " + "界" * 650 + " hidden suffix\nrelease marker 42\n"
+        target.write_text(source, encoding="utf-8")
+
+        server = harness.Server()
+        self.addCleanup(server.close)
+        found = server.call("tilth_search", {
+            "cwd": self.cwd, "queries": [{"query": "release marker 42"}],
+        })
+        entry = json.loads(harness.tool_result_text(found))["results"][0]
+        self.assertEqual(entry["total_found"], 2)
+        self.assertEqual(entry["completeness"], "complete")
+        preview = entry["preview"]
+        self.assertRegex(preview, r"wide\.txt:1 \[usage\]")
+        self.assertRegex(preview, r"…é+ release marker 42 界+…")
+        self.assertNotIn("hidden suffix", preview)
+
+        tag = re.search(r"wide\.txt#([0-9A-F]{4}):2", preview).group(1)
+        written = server.call("tilth_write", {"cwd": self.cwd, "edits": [{
+            "path": "wide.txt", "tag": tag, "ops": [
+                {"op": "replace", "start": 1, "end": 1, "content": "not authorized"},
+            ],
+        }]})
+        self.assertTrue(harness.tool_is_error(written), harness.tool_result_text(written))
+        self.assertIn("1 line was never displayed under this tag", harness.tool_result_text(written))
+        self.assertEqual(target.read_text(encoding="utf-8"), source)
+
+        written = server.call("tilth_write", {"cwd": self.cwd, "edits": [{
+            "path": "wide.txt", "tag": tag, "ops": [
+                {"op": "replace", "start": 2, "end": 2, "content": "updated"},
+            ],
+        }]})
+        self.assertFalse(harness.tool_is_error(written), harness.tool_result_text(written))
+        self.assertEqual(target.read_text(encoding="utf-8"), source.removesuffix("release marker 42\n") + "updated\n")
+
+    def test_bounded_search_discloses_truncated_positions_without_leaking_excluded_files(self):
+        # The marker is beyond the bound, including a match that crosses it.
+        wide_line = "x" * 499_997 + "release marker 42\n"
+        (self.root / "wide.txt").write_text("header\n" + wide_line)
+        (self.root / ".env").write_text("release marker 42\n" + wide_line)
+        (self.root / "binary.dat").write_bytes(b"\x00release marker 42\n" + wide_line.encode())
+        (self.root / ".tilthignore").write_text("ignored.js\n")
+        (self.root / "ignored.js").write_text("release marker 42\n" + wide_line)
+        found = harness.search_call(self.cwd, [
+            {"query": "release marker 42"}, {"query": r"release marker \d+"},
+            {"query": "header"},
+        ])
+        self.assertFalse(harness.tool_is_error(found))
+        literal, regex, prefix_hit = json.loads(harness.tool_result_text(found))["results"]
+        self.assertEqual(prefix_hit["status"], "partial")
+        self.assertEqual(prefix_hit["completeness"], "partial")
+        self.assertEqual(prefix_hit["total_found"], 1)
+        self.assertIn("wide.txt:2", prefix_hit["preview"])
+        for entry in (literal, regex):
+            self.assertEqual(entry["status"], "no_match")
+            self.assertEqual(entry["completeness"], "partial")
+            self.assertEqual(entry["total_found"], 0)
+            preview = entry["preview"]
+            self.assertIn("500,000 bytes", preview)
+            self.assertIn("line tails in 1 file(s)", preview)
+            self.assertIn("1 matches in secret-denylisted files hidden", preview)
+            self.assertIn("wide.txt:2", preview)
+            for excluded in (".env", "binary.dat", "ignored.js"):
+                self.assertNotIn(excluded, preview)
 
     def test_top_level_glob_filters_queries_and_other_keys_stay_rejected(self):
         (self.root / "zz_keep.py").write_text("# zebra_token\n")
