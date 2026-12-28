@@ -16,7 +16,7 @@ Rules:
 2. Do not change `src/hook/`, `prompts/mcp.md` (requires a generated `AGENTS.md`), the benchmark, ratchet, CI, manifests, or round code.
 3. Do not change these files, because an open harness-climb PR already changes them: $busy
 4. Keep prompt changes within the MCP prefix byte limit in `perf/ratchet/mcp-prefix.json`. Do not grow the prefix. Keep `prompts/tools/*.md` without a trailing newline.
-5. Do not copy text from user prompts, session transcripts, or project names into the change.
+5. Do not copy text from the title and summary above, user prompts, session transcripts, or project names into the change. The change becomes public.
 6. Make the smallest change that fixes the cause. Add a test that fails before the change when the component is Rust code.
 7. Use tilth for file access. Do not run benchmarks, paid tools, builds, or installs. The driver runs the tests.
 8. Do not commit, push, change branches, merge, sync, revert, or open pull requests.

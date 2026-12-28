@@ -9,8 +9,10 @@ See docs/climb.md, section "Engine interface".
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -26,17 +28,22 @@ def default_dir() -> Path:
     return Path(os.environ.get(ENGINE_ENV) or DEFAULT_DIR).expanduser()
 
 
+def run_group(cmd: list[str], *, timeout: float, stdin: str | None = None, **popen: Any) -> tuple[int, str, str]:
+    """Run a command in its own process group. A timeout or an interrupt kills the whole group."""
+    source = subprocess.DEVNULL if stdin is None else subprocess.PIPE
+    with subprocess.Popen(cmd, stdin=source, text=True, errors="replace", start_new_session=True, **popen) as proc:
+        try:
+            stdout, stderr = proc.communicate(stdin, timeout=timeout)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    return proc.returncode, stdout or "", stderr or ""
+
+
 def _child(engine_dir: Path, *args: str, cwd: Path | None = None) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        [sys.executable, str(CHILD), str(engine_dir), *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-        timeout=ENGINE_TIMEOUT_S,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    cmd = [sys.executable, str(CHILD), str(engine_dir), *args]
+    return run_group(cmd, timeout=ENGINE_TIMEOUT_S, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 def _payload(code: int, stdout: str, stderr: str) -> dict[str, Any]:

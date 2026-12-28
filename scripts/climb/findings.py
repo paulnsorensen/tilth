@@ -17,6 +17,8 @@ from climb import policy
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_TEXT = 2000
+# Every file of these components is refused: the guard, and `prompts/mcp.md` with its generated copy.
+_REFUSED_COMPONENTS = ("tilth-hook", "tilth-instructions")
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ def _finding(i: int, raw: Any) -> tuple[Finding | None, str | None]:
     paths = raw.get("paths", [])
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         return None, f"{fid}: paths must be a list of repository paths"
-    if policy.check_paths(paths, component) or component == "tilth-hook":
+    if policy.check_paths(paths, component) or component in _REFUSED_COMPONENTS:
         return None, f"{fid}: proposed paths or component outside the unattended scope"
     kind = raw.get("kind", "correctness")
     if kind not in ("correctness", "waste"):

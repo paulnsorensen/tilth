@@ -160,12 +160,17 @@ def _errors(calls: str) -> str:
 
 
 def confirm_query(tool: str, days: int) -> str:
-    """Calls and errors of one tilth tool in the last `days` days, Claude and Codex only."""
+    """Calls and errors of one tilth tool in the last `days` days, Claude and Codex only.
+
+    `codex_calls` shows whether Codex takes part. Codex code mode runs MCP tools inside
+    `exec`, and the session database then holds no row that names the tilth tool.
+    """
     if days < 1:
         raise ValueError("--days must be positive")
     calls = f"count(DISTINCT ({_CALL}))"
     return (
-        f"SELECT {calls} AS calls, {_errors(calls)} AS errors {_tool_results(tool)} "
+        f"SELECT {calls} AS calls, {_errors(calls)} AS errors, "
+        f"{calls} FILTER (WHERE harness = 'codex') AS codex_calls {_tool_results(tool)} "
         f"AND CAST(tool_results.timestamp AS TIMESTAMPTZ) >= now() - INTERVAL '{int(days)}' DAY"
     )
 

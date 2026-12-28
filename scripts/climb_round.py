@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -96,7 +97,9 @@ def make_deps(args: argparse.Namespace, repo: Path) -> climb_round.Deps:
     engine = engine_mod.Engine(args.engine_dir)
 
     def gh(gh_args: list[str]) -> str:
-        proc = subprocess.run(["gh", *gh_args], cwd=repo, capture_output=True, text=True, check=False)
+        # Without a default repository, gh prefers a remote named `upstream`: the parent of this fork.
+        env = {**os.environ, "GH_REPO": climb_round.git(repo, "remote", "get-url", climb_round.REMOTE)}
+        proc = subprocess.run(["gh", *gh_args], cwd=repo, env=env, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"gh {' '.join(gh_args[:2])}: {proc.stderr.strip()[-500:]}")
         return proc.stdout
@@ -105,17 +108,8 @@ def make_deps(args: argparse.Namespace, repo: Path) -> climb_round.Deps:
         if not args.agent_cmd:
             raise ValueError(f"configure an unmetered editor with --agent-cmd or {AGENT_ENV}")
         env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
-        proc = subprocess.run(
-            shlex.split(args.agent_cmd),
-            cwd=cwd,
-            input=prompt,
-            text=True,
-            env=env,
-            stdout=sys.stderr,
-            check=False,
-            timeout=AGENT_TIMEOUT_S,
-        )
-        return proc.returncode
+        cmd = shlex.split(args.agent_cmd)
+        return engine_mod.run_group(cmd, timeout=AGENT_TIMEOUT_S, stdin=prompt, cwd=cwd, env=env, stdout=sys.stderr)[0]
 
     def build(cwd: Path) -> Path:
         subprocess.run(
@@ -150,6 +144,8 @@ def execute(args: argparse.Namespace) -> dict:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    # The children have their own process groups, so an unhandled SIGTERM would leave them running.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     try:
         data = execute(args)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

@@ -8,6 +8,7 @@ never merges, syncs, or reverts; it only opens pull requests.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -43,6 +44,8 @@ BRANCH_PREFIX = f"harness-climb/{THREAD}/"
 REMOTE, MAIN = "origin", "main"
 PROMPT = Path(__file__).resolve().parent / "edit_prompt.md"
 _TASK = re.compile(r"^[A-Za-z0-9_.-]+$")
+_PROMPT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
+PRIVATE_RUN = 6  # words of a finding's title or summary that a change may not repeat
 
 
 @dataclass
@@ -93,6 +96,7 @@ class Run:
     warnings: list[str] = field(default_factory=list)
     worktree: Path | None = None
     base: str = ""
+    unmeasured: set[str] = field(default_factory=set)  # components of merged rounds in soak
 
     def log(self, message: str) -> None:
         print(f"[climb {self.step}] {message}", file=sys.stderr)
@@ -203,6 +207,7 @@ def _field_gates(run: Run) -> None:
         )
         if code == 0 and gate.get("status") == "not-due":
             run.verdicts.append({"round": rnd, "candidate": "not-due", "action": "none"})
+            run.unmeasured.add((row.get("change") or "").partition("@")[0])
             continue
         if code or gate.get("status") != "ok" or "candidate" not in gate:
             raise End("field-gates", "error", f"field gate r{rnd}: {gate.get('error', gate.get('status'))}")
@@ -223,14 +228,13 @@ def _field_gates(run: Run) -> None:
         if candidate == "revert":
             # Keep the gate pending if GitHub cannot open the proposal.
             _revert_pr(run, fields["pr"], row["merge"])
-        code, appended = run.engine(["ledger", "append", *run.common(), *_flags(fields)])
-        if code or appended.get("status") != "appended":
-            raise End("field-gates", "error", f"ledger append r{rnd}: {appended.get('error', appended.get('status'))}")
+        _record(run, fields)
         _stop_check(run)
         if run.pr_url:
             raise End("field-gates", "revert-pr", f"field gate r{rnd} gave revert")
         verb = "would record" if run.opts.dry_run else "recorded"
-        raise End("field-gates", "verdict-recorded", f"{verb} r{rnd} {candidate}")
+        split = f"claude {fields['claude']}, codex {fields['codex']}"
+        raise End("field-gates", "verdict-recorded", f"{verb} r{rnd} {candidate} ({split})")
     _stop_check(run)
 
 
@@ -242,8 +246,13 @@ def _stop_check(run: Run) -> None:
         raise End("field-gates", "stopped", result["reason"])
 
 
-def _flags(fields: dict[str, str]) -> list[str]:
-    return [part for key, value in fields.items() for part in (f"--{key}", value)]
+def _record(run: Run, fields: dict[str, str]) -> None:
+    """Append one ledger row. The last row of a round wins."""
+    flags = [part for key, value in fields.items() for part in (f"--{key}", value)]
+    code, appended = run.engine(["ledger", "append", *run.common(), *flags])
+    if code or appended.get("status") != "appended":
+        problem = appended.get("error", appended.get("status"))
+        raise End(run.step, "error", f"ledger append r{fields['round']}: {problem}")
 
 
 def _worktree(run: Run, name: str, branch: str) -> Path:
@@ -260,11 +269,19 @@ def _revert_pr(run: Run, pr: str, merge: str) -> None:
     if run.opts.dry_run:
         run.log(f"dry run: would open a revert PR for {pr}")
         return
-    if not re.fullmatch(r"#[1-9][0-9]*", pr):
-        raise End("field-gates", "error", "revert needs a recorded pull request")
-    original = json.loads(run.deps.gh(["pr", "view", pr[1:], "--json", "id,mergeCommit"]))
+    title = f"revert: harness-climb {THREAD} r{run.round}"
+    # An earlier round can fail between the proposal and its ledger row. Adopt that proposal.
+    search = f'"harness-climb {THREAD} r{run.round}" in:title'
+    found = run.deps.gh(["pr", "list", "--state", "all", "--search", search, "--json", "title,url,isCrossRepository"])
+    for proposal in json.loads(found):
+        if proposal["title"] == title and not proposal["isCrossRepository"]:
+            run.pr_url, run.pr_kind = proposal["url"], "revert"
+            return
+    # The row has no number when the round failed after its PR opened. The branch also names that PR.
+    ref = pr[1:] if re.fullmatch(r"#[1-9][0-9]*", pr) else f"{BRANCH_PREFIX}r{run.round}"
+    original = json.loads(run.deps.gh(["pr", "view", ref, "--json", "id,mergeCommit"]))
     if (original.get("mergeCommit") or {}).get("oid") != merge:
-        raise End("field-gates", "error", f"{pr} does not match the gate merge")
+        raise End("field-gates", "error", f"pull request {ref} does not match the gate merge")
     mutation = (
         "mutation($id: ID!, $title: String!, $body: String!) { "
         "revertPullRequest(input: {pullRequestId: $id, title: $title, body: $body, draft: false}) "
@@ -279,9 +296,9 @@ def _revert_pr(run: Run, pr: str, merge: str) -> None:
             "-f",
             f"id={original['id']}",
             "-f",
-            f"title=revert: harness-climb {THREAD} r{run.round}",
+            f"title={title}",
             "-f",
-            f"body=The field gate for {pr} ({merge}) gave revert. A human decides whether to merge.",
+            f"body=The field gate for r{run.round} ({merge}) gave revert. A human decides whether to merge.",
         ]
     )
     run.pr_url = json.loads(response)["data"]["revertPullRequest"]["revertPullRequest"]["url"]
@@ -297,15 +314,15 @@ def _comparison(run: Run) -> None:
 
 
 def _open_pr_files(run: Run) -> set[str]:
-    """The files that open `harness-climb/tilth/` PRs change."""
-    prs = json.loads(
-        run.deps.gh(["pr", "list", "--state", "open", "--limit", "200", "--json", "headRefName,files,changedFiles"])
-    )
+    """The files that open `harness-climb/tilth/` PRs of this repository change."""
+    fields = "headRefName,isCrossRepository,files,changedFiles"
+    prs = json.loads(run.deps.gh(["pr", "list", "--state", "open", "--limit", "200", "--json", fields]))
     if len(prs) >= 200:
         raise End(run.step, "error", "open PR list may be incomplete")
     busy = set()
     for pr in prs:
-        if pr["headRefName"].startswith(BRANCH_PREFIX):
+        # Anyone can open a fork PR with this branch name.
+        if pr["headRefName"].startswith(BRANCH_PREFIX) and not pr["isCrossRepository"]:
             if len(pr["files"]) != pr["changedFiles"]:
                 raise End(run.step, "error", "open PR file list is incomplete")
             busy.update(entry["path"] for entry in pr["files"])
@@ -319,9 +336,17 @@ def _choose(run: Run, busy: set[str]) -> tuple[findings_mod.Finding, str, dict[s
     if problems and not found:
         raise End("choose", "error", "findings file: " + "; ".join(problems))
     skipped = [f"invalid: {p}" for p in problems]
+    # Two rounds of one component in the same window confound each other's field gate.
+    open_components = {policy.classify(path) for path in busy}
     for finding in found:
-        if busy & set(finding.paths):
-            skipped.append(f"{finding.id}: an open harness-climb PR changes its files")
+        if finding.component in open_components or busy & set(finding.paths):
+            skipped.append(f"{finding.id}: an open harness-climb PR changes {finding.component} or its files")
+            continue
+        if finding.component in run.unmeasured:
+            skipped.append(f"{finding.id}: {finding.component} has a merged unmeasured round")
+            continue
+        if finding.component in policy.REPLAY_COMPONENTS and not _can_replay(run):
+            skipped.append(f"{finding.id}: {finding.component} needs --replay-rows, --replay-task, and a base binary")
             continue
         tool = finding.tool or policy.COMPONENT_TOOL.get(finding.component)
         if tool is None:
@@ -344,6 +369,8 @@ def _choose(run: Run, busy: set[str]) -> tuple[findings_mod.Finding, str, dict[s
         )
         if code or checked.get("status") != "ok":
             raise End("choose", "error", f"analyze {checked.get('status')}: {'; '.join(checked.get('errors', []))}")
+        if not rows[0].get("codex_calls"):
+            run.warnings.append(f"Codex sessions record no direct {tool} call; counts and field gate are Claude only")
         return finding, tool, counts
     raise End("choose", "no-candidate", "; ".join(skipped) or "the findings file has no tilth finding")
 
@@ -374,7 +401,7 @@ def _prompt(finding: findings_mod.Finding, tool: str, counts: dict[str, int], bu
         title=finding.title or "(none)",
         summary=finding.summary or "(none)",
         owned=owned + " (regular expressions)",
-        busy=", ".join(f"`{p}`" for p in sorted(busy)) or "none",
+        busy=", ".join(f"`{p}`" for p in sorted(busy) if _PROMPT_PATH.fullmatch(p)) or "none",
     )
 
 
@@ -384,22 +411,50 @@ def _changed(path: Path) -> list[str]:
     return [name for name in names.split("\0") if name]
 
 
+def _word_runs(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", text.lower())
+    return {tuple(words[i : i + PRIVATE_RUN]) for i in range(len(words) - PRIVATE_RUN + 1)}
+
+
+def _finding_text(path: Path, changed: list[str], finding: findings_mod.Finding) -> list[dict[str, str]]:
+    """One violation per changed file that repeats private finding text. It never holds the text."""
+    private = _word_runs(finding.title) | _word_runs(finding.summary)
+    violations = []
+    for name in changed:
+        if not git(path, "ls-files", "--", name):
+            continue  # deleted
+        known = git(path, "show", f"HEAD:{name}") if git(path, "ls-tree", "HEAD", "--", name) else ""
+        if private & _word_runs(git(path, "show", f":{name}")) - _word_runs(known):
+            violations.append({"check": "leakage", "category": "finding-text", "path": name})
+    return violations
+
+
 def _describe(violations: list[dict[str, Any]]) -> str:
     return "; ".join(
         f"{v.get('check')}:{v.get('category')} {v.get('path') or v.get('file') or ''}".strip() for v in violations
     )
 
 
+def _replay_base(opts: Options) -> Path | None:
+    return opts.replay_base or (Path(found) if (found := shutil.which("tilth")) else None)
+
+
+def _can_replay(run: Run) -> bool:
+    return bool(run.opts.replay_rows and run.opts.replay_task and _replay_base(run.opts) and run.deps.build)
+
+
+def _stage_rows(source: Path, target: Path) -> None:
+    """Copy the rows. The replay runs in the worktree, so resolve trajectories against the caller's directory."""
+    rows = [json.loads(line) for line in source.read_text().splitlines() if line.strip()]
+    for row in rows:
+        if row.get("trajectory_path"):
+            row["trajectory_path"] = os.path.abspath(row["trajectory_path"])
+    target.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
 def _replay_cmd(run: Run, path: Path) -> str:
     """The lab replay command, with repository-relative paths only, for the gate file."""
     opts = run.opts
-    base = opts.replay_base or (Path(found) if (found := shutil.which("tilth")) else None)
-    if not (opts.replay_rows and opts.replay_task and base and run.deps.build):
-        raise End(
-            "freeze",
-            "freeze-refused",
-            f"{run.component} changes tool output; replay needs --replay-rows and --replay-task",
-        )
     if not _TASK.fullmatch(opts.replay_task) or opts.replay_task.startswith("-"):
         raise End("freeze", "error", "--replay-task must be a plain task name")
     # The retirement of evolve moves this CLI. Never select a test ending in _replay.py.
@@ -411,9 +466,9 @@ def _replay_cmd(run: Run, path: Path) -> str:
         git(path, "clone", "--quiet", "--local", str(opts.repo / fixture), str(fixture))
     stage = path / "target" / "climb"
     stage.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(opts.replay_rows, stage / "rows.jsonl")
+    _stage_rows(opts.replay_rows, stage / "rows.jsonl")
     # The npm launcher resolves bin/tilth relative to its own directory.
-    (stage / "base-tilth").symlink_to(base.resolve(strict=True))
+    (stage / "base-tilth").symlink_to(_replay_base(opts).resolve(strict=True))
     candidate = run.deps.build(path).resolve().relative_to(path.resolve())
     return (
         f"python3 {scripts[0]} --rows target/climb/rows.jsonl --task {opts.replay_task} "
@@ -449,7 +504,7 @@ def _pr_body(run: Run, finding: findings_mod.Finding, tool: str, counts: dict[st
         f"`{frozen.get('gate_file')}`. The field gate reads it from the merge commit.",
     ]
     if run.warnings:
-        lines += ["", "## Critic warnings", "", "The reviewer must approve each entry.", ""]
+        lines += ["", "## Warnings", "", "The reviewer must approve each entry.", ""]
         lines += [f"- {warning}" for warning in run.warnings]
     lines += [
         "",
@@ -483,6 +538,9 @@ def _change(run: Run) -> None:
     run.step = "critic"
     violations = policy.check_paths(changed, finding.component)
     violations += [{"check": "scope", "category": "open-pr", "path": p} for p in changed if p in busy]
+    violations += _finding_text(path, changed, finding)
+    if all(policy.classify(p) != finding.component for p in changed):
+        violations.append({"check": "scope", "category": "no-component-change"})
     if violations:
         raise End("critic", "critic-failed", _describe(violations))
     git(path, "commit", "-q", "-m", f"fix({finding.component}): harness-climb {THREAD} r{run.round} ({finding.id})")
@@ -493,7 +551,7 @@ def _change(run: Run) -> None:
     code, critic = run.engine(["critic", *common, "--tags", str(tags)], path)
     if code != 0 or critic.get("status") != "pass":
         raise End("critic", "critic-failed", f"{critic.get('status')}: {_describe(critic.get('violations', []))}")
-    run.warnings = list(critic.get("warnings", []))
+    run.warnings += critic.get("warnings", [])
 
     run.step = "freeze"
     query = run.scratch / "targeted.sql"
@@ -537,26 +595,27 @@ def _change(run: Run) -> None:
         raise End("publish", "critic-failed", "an open harness-climb PR now changes a candidate file")
     if run.opts.dry_run:
         raise End("publish", "dry-run-complete", f"frozen {frozen.get('gate_file')}; stopped before push and PR")
-    git(path, "push", "-q", "-u", REMOTE, run.branch)
-    title = f"fix({finding.component}): harness-climb {THREAD} r{run.round}"
-    body = _pr_body(run, finding, tool, counts, frozen)
-    run.pr_url = run.deps.gh(
-        ["pr", "create", "--base", MAIN, "--head", run.branch, "--title", title, "--body", body]
-    ).strip()
-    run.pr_kind = "change"
     fields = {
         "round": str(run.round),
         "change": f"{finding.component}@{git(path, 'rev-parse', '--short=12', 'HEAD')}",
-        "pr": "#" + run.pr_url.rstrip("/").rsplit("/", 1)[-1],
+        "pr": "none",
         "lab": run.lab or "n/a",
         "claude": "pending",
         "codex": "pending",
         "candidate": "pending",
         "merge": "none",
     }
-    code, appended = run.engine(["ledger", "append", *run.common(), *_flags(fields)])
-    if code or appended.get("status") != "appended":
-        raise End("publish", "error", f"PR opened but ledger append failed: {appended.get('error')}")
+    # Record first: a later round then measures the change even if this one fails after the PR opens.
+    _record(run, fields)
+    git(path, "push", "-q", "-u", REMOTE, run.branch)
+    title = f"fix({finding.component}): harness-climb {THREAD} r{run.round}"
+    body = _pr_body(run, finding, tool, counts, frozen)
+    try:
+        url = run.deps.gh(["pr", "create", "--base", MAIN, "--head", run.branch, "--title", title, "--body", body])
+    except RuntimeError as exc:
+        raise End("publish", "error", f"pushed {run.branch} but opened no pull request: {exc}") from exc
+    run.pr_url, run.pr_kind = url.strip(), "change"
+    _record(run, {**fields, "pr": "#" + run.pr_url.rstrip("/").rsplit("/", 1)[-1]})
     raise End("publish", "pr-opened", run.pr_url)
 
 
