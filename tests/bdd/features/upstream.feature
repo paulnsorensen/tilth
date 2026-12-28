@@ -57,6 +57,67 @@ Feature: Upstream language regressions stay fixed
       upstream/single.py:7 single_caller
       """
 
+  @module_extensions
+  Scenario Outline: Module extensions expose definitions, callers, and outlines in <ext>
+    Given the file "upstream/module.<ext>" contains exactly
+      """
+      function moduleTarget()<return_type>
+      {}
+      function moduleCaller()
+      {
+          moduleTarget();
+      }
+      """
+    When I search for "moduleTarget"
+    Then the search resolves "moduleTarget" in "upstream/module.<ext>" at line 1
+      """
+      function moduleTarget()<return_type>
+      {}
+      """
+    And the search callers are exactly
+      """
+      upstream/module.<ext>:5 moduleCaller
+      """
+    When I read an outline of "upstream/module.<ext>"
+    Then the read returns exactly
+      """
+      function moduleTarget()<return_type>
+      function moduleCaller()
+      """
+
+    Examples:
+      | ext | return_type |
+      | mjs |             |
+      | cjs |             |
+      | mts | : void      |
+      | cts | : void      |
+
+  @module_extensions
+  Scenario Outline: Module declaration extensions expose TypeScript interfaces in <ext>
+    Given the file "upstream/module.<ext>" contains exactly
+      """
+      export interface ModuleOptions
+      {}
+
+      // Not part of the outline.
+      """
+    When I search for "ModuleOptions"
+    Then the search resolves "ModuleOptions" in "upstream/module.<ext>" at line 1
+      """
+      export interface ModuleOptions
+      {}
+      """
+    When I read an outline of "upstream/module.<ext>"
+    Then the read returns exactly
+      """
+      export interface ModuleOptions
+      """
+
+    Examples:
+      | ext   |
+      | d.mts |
+      | d.cts |
+
   @issue226
   Scenario: Ruby classes and singleton methods keep their owners
     Given the file "upstream/greeter.rb" contains exactly
@@ -162,59 +223,3 @@ Feature: Upstream language regressions stay fixed
       """
       int ns::Nested::far() { return 6; }
       """
-
-  @module_extensions
-  Scenario Outline: Module extensions expose definitions, callers, and outlines in <ext>
-    Given the file "upstream/module.<ext>" contains exactly
-      """
-      function moduleTarget()<return_type> {}
-      function moduleCaller() {
-          moduleTarget();
-      }
-      """
-    When I search for "moduleTarget"
-    Then the search resolves "moduleTarget" in "upstream/module.<ext>" at line 1
-      """
-      function moduleTarget()<return_type> {}
-      """
-    And the search callers are exactly
-      """
-      upstream/module.<ext>:3 moduleCaller
-      """
-    When I read an outline of "upstream/module.<ext>"
-    Then the read returns exactly
-      """
-      function moduleTarget()<return_type> {}
-      function moduleCaller() {
-      """
-
-    Examples:
-      | ext | return_type |
-      | mjs |             |
-      | cjs |             |
-      | mts | : void      |
-      | cts | : void      |
-
-  @module_extensions
-  Scenario Outline: Module declaration extensions expose TypeScript interfaces in <ext>
-    Given the file "upstream/module.<ext>" contains exactly
-      """
-      export interface ModuleOptions {}
-
-      // Not part of the outline.
-      """
-    When I search for "ModuleOptions"
-    Then the search resolves "ModuleOptions" in "upstream/module.<ext>" at line 1
-      """
-      export interface ModuleOptions {}
-      """
-    When I read an outline of "upstream/module.<ext>"
-    Then the read returns exactly
-      """
-      export interface ModuleOptions {}
-      """
-
-    Examples:
-      | ext   |
-      | d.mts |
-      | d.cts |
