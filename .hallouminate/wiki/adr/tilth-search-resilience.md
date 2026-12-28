@@ -63,3 +63,9 @@ _Source: checkout source and live MCP query comparison · Updated: 2026-09-29_
   5. `declaration_shape` refuses a query that contains `\`, `[`, `]`, `|`, `+`, `?`, `^`, `$`, or `.*`, so the query stays a regex pattern. Parentheses and `*` do not make a query a pattern: `run(foo)` goes to the declaration route. A bare identifier and `keyword name` keep the identifier and signature-prefix routes. A bare dotted name with no definition (`os.path.join`) falls through to the later routes.
 - **Open:** The evolve round `tools-sonnet-r1` proposed the same route and failed on a changed `route_identifier` signature ([[../benchmark-gepa-v3-evolve]]). Treat the shipped route as unmeasured by the evolve panel.
 - **Verification:** `tests/mcp_v2/test_search_qualified_declaration.py`.
+
+### ADR-004: Rank paths below the chosen search scope
+
+- **Context:** In a checkout under `fixtures/`, an absolute-path penalty applied to every hit. That made `fixtures/a.rs` tie with `src/a.rs`. Shared checkout ancestors also made unrelated files appear close to the context file.
+- **Decision:** Compare only path components below the chosen scope for folder penalties, query boosts, and directory proximity. Package proximity can use a manifest at or below the scope, not above it. A single-file scope still uses the file name for name-based scoring. Keep the original path in each result.
+- **Verification:** The real filesystem searches and score checks in `src/search/rank.rs` cover moved checkouts, a selected sub-scope, and context proximity.
