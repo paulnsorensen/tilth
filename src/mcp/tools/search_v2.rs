@@ -1242,8 +1242,8 @@ fn route_declaration(
 
 /// The literal-content tail shared by every route that ends in a content
 /// search. `route_name` pins the recorded route (the non-code path route);
-/// `None` derives `literal` on a hit and `miss` on none. A `preview` is
-/// attached only when the search actually found something.
+/// `None` derives `literal` on a hit and `miss` on none. Attach a preview
+/// for hits or when there are unsearched line tails to disclose.
 fn content_route(
     query: &str,
     glob: Option<&str>,
@@ -1260,7 +1260,10 @@ fn content_route(
         "miss"
     });
     let mut result = raw_result(query, route, &content_result);
-    if content_result.total_found > 0 || content_result.secret_hidden > 0 {
+    if content_result.total_found > 0
+        || content_result.secret_hidden > 0
+        || content_result.has_unsearched_line_tails()
+    {
         set_preview(
             &mut result,
             crate::search::format_raw_result_deferred(&content_result, cache, session, budget)?,
@@ -1804,7 +1807,10 @@ fn raw_result(query: &str, route: &str, raw: &crate::types::SearchResult) -> Val
         },
     );
     result["total_found"] = json!(raw.total_found);
-    if raw.files_unreadable > 0 || raw.total_found > raw.matches.len() {
+    if raw.files_unreadable > 0
+        || raw.total_found > raw.matches.len()
+        || raw.has_unsearched_line_tails()
+    {
         mark_partial(&mut result);
     }
     result

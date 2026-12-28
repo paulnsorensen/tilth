@@ -401,7 +401,10 @@ fn single_query_search(
     }
 
     let content_result = search::search_content_raw(text, scope, glob)?;
-    if content_result.total_found > 0 || content_result.secret_hidden > 0 {
+    if content_result.total_found > 0
+        || content_result.secret_hidden > 0
+        || content_result.has_unsearched_line_tails()
+    {
         return search::format_raw_result(&content_result, cache);
     }
 
@@ -473,7 +476,10 @@ fn multi_word_concept_search(
 
     let mut relaxed_result = search::search_regex_raw(&relaxed, scope, glob)?;
     relaxed_result.query = text.to_string();
-    if relaxed_result.total_found > 0 || relaxed_result.secret_hidden > 0 {
+    if relaxed_result.total_found > 0
+        || relaxed_result.secret_hidden > 0
+        || relaxed_result.has_unsearched_line_tails()
+    {
         return search::format_raw_result(&relaxed_result, cache);
     }
 

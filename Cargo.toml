@@ -90,7 +90,9 @@ grep-searcher = "0.1"
 ignore = "0.4"
 globset = "0.4"
 
-# Regex escaping (transitive dep of grep-regex, used directly for literal search)
+# Bounded line search and literal escaping
+encoding_rs_io = "0.1"
+regex-automata = "0.4"
 regex-syntax = "0.8"
 
 # Byte scanning (SIMD-accelerated)
