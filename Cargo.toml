@@ -13,6 +13,9 @@ categories = ["command-line-utilities", "development-tools"]
 name = "tilth"
 path = "src/main.rs"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tilth_mcp_panic_probe)'] }
+
 # `clippy::pedantic` lives here, not as `#![warn(..)]` in src/lib.rs, because an inner attribute
 # reaches only its own crate root — src/main.rs, tests/, and examples/ are separate crate roots and
 # would inherit none of it. A package-level `[lints]` table applies to every target.
@@ -155,7 +158,8 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
+# The MCP server catches tool worker panics and continues serving.
+panic = "unwind"
 overflow-checks = false
 
 [profile.release.build-override]

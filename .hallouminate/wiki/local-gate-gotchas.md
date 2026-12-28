@@ -61,6 +61,18 @@ This finding concerns those tests, not the repository's total coverage.
 [^6]: `src/mcp/mod.rs:175-178,228-231`; `src/session.rs:125-129,145-156`; `src/mcp/tools/write.rs:306-326`.
 [^7]: `tests/mcp_v2/test_ac08_worktree.py:63-73,86-90`, inspected on 2026-09-29.
 
+## MCP release recovery check
+
+The release build must unwind so the existing tool worker can catch a panic and the MCP process can answer the next request. A debug test alone cannot detect a release profile that aborts.
+
+```sh
+RUSTFLAGS='--cfg tilth_mcp_panic_probe' cargo test --release --test mcp_recovery
+```
+
+The explicit compiler flag adds the panic probe only to this build. Without the flag, the regression target still checks that a malformed UTF-8 line returns one parse error and does not end the real stdio session.
+
+_Source: `Cargo.toml`, `src/mcp/mod.rs`, and `tests/mcp_recovery.rs` · Updated: 2026-12-28_
+
 ## Gherkin search and edit scenarios
 
 The Rust BDD harness tests MCP search and tagged edits against isolated example files.
