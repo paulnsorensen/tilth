@@ -14,9 +14,19 @@ permanent fork law; see [Edit-anchor design](edit-anchor-design.md) and
 `commit_section` locks the path **before** reading live bytes and holds it
 through recovery and commit. An atomic rename alone can still lose an edit:
 two servers can validate the same old tag and both publish replacements.
-A confirmed edit uses the held operations to find move destinations. A move
-locks both names in sorted, deduplicated order. Other sections, reads and
-searches need no shared lock.
+A confirmation uses the held operations to find the move destination.
+A move locks both names in sorted, deduplicated order. For a missing
+destination, Tilth locks the exact path and a second key that uses
+lowercase and Unicode NFC. This makes claims for `é.rs` and `e\u{301}.rs`
+wait for each other. Existing files keep the filesystem's spelling.
+Reads and searches take no write lock.
+
+Each section checks the same request deadline. A timed-out worker can
+outlive its MCP response, so even an uncontested lock must not let that
+worker start a later edit. A move with content changes writes the source
+first. If the deadline expires before the rename, Tilth leaves the edited
+source in place and reports the edit. Check the source before retrying
+the move. Tilth cannot cancel a rename already in progress.
 
 The cooperating servers must share the same writable Tilth cache
 (`$XDG_CACHE_HOME/tilth`, otherwise `~/.cache/tilth`). The empty files in

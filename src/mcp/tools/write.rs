@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -32,6 +33,7 @@ use crate::edit::recovery::{
 use crate::edit::snapshots::{Snapshot, SnapshotStore};
 use crate::edit::tag::{compute_file_hash, format_header};
 use crate::error::TilthError;
+#[cfg(test)]
 use crate::index::bloom::BloomFilterCache;
 use crate::session::Session;
 
@@ -67,17 +69,59 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[derive(Default)]
+pub(in crate::mcp) struct WriteProgress {
+    // Edits published to a source whose rename has not succeeded.
+    edited_move_sources: std::sync::Mutex<Vec<PathBuf>>,
+    #[cfg(test)]
+    before_move_rename: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl WriteProgress {
+    pub(in crate::mcp) fn append_timeout_context(&self, message: &mut String) {
+        let sources = self.edited_move_sources.lock().unwrap().clone();
+        for source in sources {
+            let _ = write!(
+                message,
+                "\n{} was edited; check both paths before retrying the move.",
+                source.display()
+            );
+        }
+    }
+}
+#[cfg(test)]
+impl WriteProgress {
+    pub(in crate::mcp) fn with_before_move_rename(hook: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            before_move_rename: Some(Box::new(hook)),
+            ..Self::default()
+        }
+    }
+}
+#[cfg(test)]
 pub(crate) fn tool_write(
     args: &Value,
     session: &Session,
     _bloom: &Arc<BloomFilterCache>,
     cache: &OutlineCache,
 ) -> Result<String, String> {
+    let deadline = Instant::now().checked_add(crate::timeout::request_timeout());
+    tool_write_until(args, session, cache, deadline, &WriteProgress::default())
+}
+
+pub(crate) fn tool_write_until(
+    args: &Value,
+    session: &Session,
+    cache: &OutlineCache,
+    deadline: Option<Instant>,
+    progress: &WriteProgress,
+) -> Result<String, String> {
     let (sections, cwd, show_diff) = parse_write_args(args)?;
     let _display_base = crate::format::set_display_base(cwd);
 
     let ctx = SectionCtx {
-        started: Instant::now(),
+        deadline,
+        progress,
         cwd,
         session,
         cache,
@@ -89,7 +133,11 @@ pub(crate) fn tool_write(
     let mut seen_paths: HashSet<String> = HashSet::new();
     let mut any_ok = false;
     for section in &sections {
-        match apply_section(section, &ctx, &mut seen_paths) {
+        let result = ctx
+            .check_deadline()
+            .map_err(|e| error_block(Path::new(&section.path), &e))
+            .and_then(|()| apply_section(section, &ctx, &mut seen_paths));
+        match result {
             Ok(block) => {
                 any_ok = true;
                 results.push(block);
@@ -156,12 +204,27 @@ fn settle_shown(results: &mut [String], mut shown: Vec<(usize, Shown)>, session:
 /// cwd (anchor root for relative paths), the session store, the diff flag, and
 /// the printed unseen-match refusal of the current section, if any.
 struct SectionCtx<'a> {
-    started: Instant,
+    deadline: Option<Instant>,
+    progress: &'a WriteProgress,
     cwd: &'a Path,
     session: &'a Session,
     cache: &'a OutlineCache,
     show_diff: bool,
     shown: RefCell<Option<Shown>>,
+}
+
+impl SectionCtx<'_> {
+    fn check_deadline(&self) -> Result<(), TilthError> {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(TilthError::EditRejected(
+                "write request timed out; retry the edit".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A refusal that printed its unseen matches. Its lines count as displayed
@@ -224,53 +287,68 @@ fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<St
         )));
     }
     let session = ctx.session;
-    // A confirmation may itself move a file. Recover the actual operations
-    // before taking either lock, then validate the hold against the locked read.
+    // A confirmation may itself move a file. Use its operations for both
+    // locking and execution, and restore the hold if preparation fails.
+    ctx.check_deadline()?;
     let held = section
         .hold
-        .map(|id| take_held(id, path, session))
+        .map(|id| {
+            let key = crate::edit::normalize_path_key(path);
+            ctx.check_deadline()?;
+            take_held(id, &key, path, session).map(|(tag, edit)| (key, id, tag, edit))
+        })
         .transpose()?;
-    let ops = held.as_ref().map_or(&section.ops, |(_, edit)| &edit.ops);
-    let remaining = crate::timeout::request_timeout().saturating_sub(ctx.started.elapsed());
-    let _locks = match super::write_lock::acquire(path, ops, ctx.cwd, remaining) {
-        Ok(locks) => locks,
-        Err(error) => {
-            // Contention is retryable. We haven't even checked the live tag yet.
-            if let (Some(id), Some((tag, edit))) = (section.hold, held) {
-                session.hold_edit(&crate::edit::normalize_path_key(path), id, tag, edit);
+    let section = held.as_ref().map_or(section, |(_, _, _, edit)| edit);
+    let prepare = || {
+        let dest = if section.ops.iter().any(|op| matches!(op, Op::Mv { .. })) {
+            match FileOp::from_ops(&section.ops).map_err(EditError::Apply)? {
+                Some(FileOp::Move(dest)) => Some(dest),
+                _ => None,
             }
-            return Err(error);
-        }
-    };
-    let section = held.as_ref().map_or(section, |(_, edit)| edit);
-    // Read live content (missing file is allowed only for a tagless seed).
-    let live = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if section.tag.is_some() {
-                return Err(TilthError::NotFound {
+        } else {
+            None
+        };
+        let locks = super::write_lock::acquire(path, dest.as_deref(), ctx.cwd, ctx.deadline)?;
+        ctx.check_deadline()?;
+        let live = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if section.tag.is_some() {
+                    return Err(TilthError::NotFound {
+                        path: path.to_path_buf(),
+                        suggestion: None,
+                    });
+                }
+                String::new()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(TilthError::PermissionDenied {
                     path: path.to_path_buf(),
-                    suggestion: None,
                 });
             }
-            String::new()
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(TilthError::PermissionDenied {
-                path: path.to_path_buf(),
-            })
-        }
-        Err(e) => {
-            return Err(TilthError::IoError {
-                path: path.to_path_buf(),
-                source: e,
-            })
+            Err(e) => {
+                return Err(TilthError::IoError {
+                    path: path.to_path_buf(),
+                    source: e,
+                });
+            }
+        };
+        ctx.check_deadline()?;
+        Ok((locks, live))
+    };
+    let (locks, live) = match prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if let Some((key, id, tag, edit)) = held {
+                session.hold_edit(&key, id, tag, edit);
+            }
+            return Err(error);
         }
     };
 
     if held
         .as_ref()
-        .is_some_and(|(tag, _)| compute_file_hash(&live) != *tag)
+        .is_some_and(|(_, _, tag, _)| compute_file_hash(&live) != *tag)
     {
         return Err(TilthError::EditRejected(format!(
             "Edit rejected for {}: the file changed since the held edit was refused, so \
@@ -309,6 +387,7 @@ fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<St
         return Ok(block);
     }
 
+    ctx.check_deadline()?;
     crate::util::atomic_write_bytes(path, new_text.as_bytes()).map_err(|e| {
         TilthError::IoError {
             path: path.to_path_buf(),
@@ -335,6 +414,7 @@ fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<St
         section, path, session, &live, &new_text, ctx.cwd,
     ));
     let new_tag = session.record_write_snapshot(path, &new_text, seen_lines);
+    drop(locks);
 
     // Decision 5: when the exact `old` failed and the whitespace-normalized
     // fallback landed the swap, say so on the status line so the model knows its
@@ -421,10 +501,14 @@ fn map_edit_error(e: EditError, path: &Path, tag: u16) -> TilthError {
 }
 
 /// Consume a held section once. The caller checks its original tag under lock.
-fn take_held(id: u32, path: &Path, session: &Session) -> Result<(u16, Section), TilthError> {
-    let key = crate::edit::normalize_path_key(path);
+fn take_held(
+    id: u32,
+    key: &str,
+    path: &Path,
+    session: &Session,
+) -> Result<(u16, Section), TilthError> {
     let p = crate::format::display_path(path);
-    session.take_held_edit(&key, id).ok_or_else(|| {
+    session.take_held_edit(key, id).ok_or_else(|| {
         TilthError::EditRejected(format!(
             "Edit rejected for {p}: held edit expired; resend the section. No held edit {} \
              exists for this file (it was used, dropped, or never made), so nothing was written.",
@@ -787,12 +871,14 @@ fn commit_file_op(
     };
     match op {
         FileOp::Create(content) => {
+            ctx.check_deadline()?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| TilthError::IoError {
                     path: parent.to_path_buf(),
                     source: e,
                 })?;
             }
+            ctx.check_deadline()?;
             let created = crate::util::atomic_create_bytes_no_replace(path, content.as_bytes());
             match created {
                 Ok(()) => {}
@@ -802,6 +888,7 @@ fn commit_file_op(
                     if e.kind() == std::io::ErrorKind::AlreadyExists
                         && own_file_unchanged(session, path) =>
                 {
+                    ctx.check_deadline()?;
                     crate::util::atomic_write_bytes(path, content.as_bytes()).map_err(|e| {
                         TilthError::IoError {
                             path: path.to_path_buf(),
@@ -839,6 +926,7 @@ fn commit_file_op(
             // The already-canonical spelling survives that lexical fallback
             // unchanged, so invalidation still finds the recorded history.
             let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            ctx.check_deadline()?;
             std::fs::remove_file(path).map_err(|e| TilthError::IoError {
                 path: path.to_path_buf(),
                 source: e,
@@ -867,28 +955,57 @@ fn commit_file_op(
             // Remove arm above for why this must happen while the file still
             // exists at `path`.
             let canonical_src = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            ctx.check_deadline()?;
             // If the move also carried content edits, land them before renaming.
-            if new_text != live {
+            let edits_content = new_text != live;
+            if edits_content {
                 crate::util::atomic_write_bytes(path, new_text.as_bytes()).map_err(|e| {
                     TilthError::IoError {
                         path: path.to_path_buf(),
                         source: e,
                     }
                 })?;
+                let source = path.to_path_buf();
+                ctx.progress
+                    .edited_move_sources
+                    .lock()
+                    .unwrap()
+                    .push(source);
             }
             // Evict the source before the rename so a failed rename still
             // drops a source that this section already wrote.
             ctx.cache.invalidate_spellings(path, &canonical_src);
-            if let Some(parent) = dest.parent() {
+            #[cfg(test)]
+            if let Some(hook) = &ctx.progress.before_move_rename {
+                hook();
+            }
+            let prepared = dest.parent().map_or(Ok(()), |parent| {
                 std::fs::create_dir_all(parent).map_err(|e| TilthError::IoError {
                     path: parent.to_path_buf(),
                     source: e,
-                })?;
-            }
+                })
+            });
+            ctx.check_deadline().map_err(|error| {
+                if edits_content {
+                    TilthError::EditRejected(
+                        "write request timed out; the source was edited but not moved — read the source before retrying the move".into(),
+                    )
+                } else {
+                    error
+                }
+            })?;
+            prepared?;
             std::fs::rename(path, &dest).map_err(|e| TilthError::IoError {
                 path: dest.clone(),
                 source: e,
             })?;
+            if edits_content {
+                ctx.progress
+                    .edited_move_sources
+                    .lock()
+                    .unwrap()
+                    .retain(|source| source != path);
+            }
             ctx.cache
                 .invalidate_spellings(&dest, &canonical_or_raw(&dest));
             session.relocate_snapshot(&canonical_src, &dest);
@@ -1560,6 +1677,54 @@ mod tests {
         let again = calls.confirm(&token).unwrap_err();
         assert!(again.contains("held edit expired"), "{again}");
         assert_eq!(calls.text(), landed);
+    }
+
+    #[test]
+    fn confirmation_can_retry_after_a_live_read_failure() {
+        let calls = Calls::read_head();
+        let source = calls.text();
+        let refusal = calls
+            .write(&replace_line(41, "    bar(x) + y"))
+            .unwrap_err();
+        let token = hold_token(&refusal);
+        std::fs::write(&calls.path, [0xff]).unwrap();
+        let error = calls.confirm(&token).unwrap_err();
+        assert!(error.contains("UTF-8"), "{error}");
+        assert_eq!(std::fs::read(&calls.path).unwrap(), [0xff]);
+
+        std::fs::write(&calls.path, source).unwrap();
+        calls
+            .confirm(&token)
+            .expect("a read failure must not consume the hold");
+        assert_eq!(calls.text().lines().nth(40), Some("    bar(x) + y"));
+    }
+
+    #[test]
+    fn an_expired_batch_neither_writes_nor_consumes_a_hold() {
+        let calls = Calls::read_head();
+        let source = calls.text();
+        let refusal = calls
+            .write(&replace_line(41, "    bar(x) + y"))
+            .unwrap_err();
+        let token = hold_token(&refusal);
+        let args = json!({"cwd": calls.dir.path(), "edits": [
+            {"path": "new.rs", "ops": [{"op": "create_file", "content": "new"}]},
+            {"path": calls.path, "tag": token, "ops": []}
+        ]});
+        let result = super::tool_write_until(
+            &args,
+            &calls.session,
+            &calls.cache,
+            Some(Instant::now()),
+            &super::WriteProgress::default(),
+        );
+        assert!(!calls.dir.path().join("new.rs").exists(), "{result:?}");
+        assert_eq!(calls.text(), source);
+        assert!(result.unwrap_err().contains("timed out"));
+        calls
+            .confirm(&token)
+            .expect("an expired batch must not consume the hold");
+        assert_eq!(calls.text().lines().nth(40), Some("    bar(x) + y"));
     }
 
     #[test]
@@ -2462,17 +2627,24 @@ mod tests {
         let tag = read_for_tag(&session, &p);
 
         std::fs::write(&p, "x\ny\nz\n").unwrap();
-        let ops = json!([{ "op": "delete_file" }, { "op": "move_file", "dest": "other.rs" }]);
-        let out = tool_write_cold_cache(
-            &json!({"edits": edits(&p, Some(&tag), ops), "cwd": root.to_str().unwrap()}),
-            &session,
-            &bloom,
-        )
-        .expect_err("all sections failed → isError");
-        assert!(
-            out.contains("at most one create_file, delete_file, or move_file op"),
-            "delete_file + move_file in one drifted section must be a FileOpConflict, got:\n{out}"
-        );
+        for ops in [
+            json!([{"op": "delete_file"}, {"op": "move_file", "dest": "other.rs"}]),
+            json!([
+                {"op": "move_file", "dest": "other.rs"},
+                {"op": "move_file", "dest": "../unreachable.rs"}
+            ]),
+        ] {
+            let out = tool_write_cold_cache(
+                &json!({"edits": edits(&p, Some(&tag), ops), "cwd": root.to_str().unwrap()}),
+                &session,
+                &bloom,
+            )
+            .expect_err("all sections failed → isError");
+            assert!(
+                out.contains("at most one create_file, delete_file, or move_file op"),
+                "reject conflicts before resolving destinations:\n{out}"
+            );
+        }
         assert!(p.exists(), "rejected conflict must not remove the file");
         assert!(
             !root.join("other.rs").exists(),

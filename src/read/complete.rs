@@ -250,7 +250,7 @@ mod tests {
         // Move the closing brace without changing the file size.
         let changed = SOURCE.replace("    let c = 3;\n}", "}\n// body ended.");
         assert_eq!(changed.len(), SOURCE.len());
-        std::fs::write(&path, changed).unwrap();
+        crate::util::atomic_write_bytes(&path, changed.as_bytes()).unwrap();
         let current = read();
         assert_eq!(current.cut_at(4, &cache), Some((3, 6)));
         assert_eq!(first.cut_at(4, &cache), Some((3, 7)));

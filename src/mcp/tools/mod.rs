@@ -9,7 +9,9 @@ pub(super) use read::{cap_error, tool_read};
 #[cfg(test)]
 pub(super) use read::{escaped_len, HOST_VISIBLE_MAX};
 pub(super) use search_v2::tool_search_v2;
+#[cfg(test)]
 pub(super) use write::tool_write;
+pub(super) use write::{tool_write_until, WriteProgress};
 
 use std::path::PathBuf;
 
