@@ -2,6 +2,7 @@ mod definitions;
 mod read;
 mod search_v2;
 mod write;
+mod write_lock;
 
 pub(super) use definitions::tool_definitions;
 pub(super) use read::{cap_error, tool_read};

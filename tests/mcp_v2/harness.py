@@ -17,6 +17,7 @@ BIN = REPO_ROOT / "target" / "debug" / "tilth"
 _STATE_HOME = tempfile.mkdtemp(prefix="tilth-test-state-")
 atexit.register(shutil.rmtree, _STATE_HOME, ignore_errors=True)
 os.environ["XDG_STATE_HOME"] = _STATE_HOME
+os.environ["XDG_CACHE_HOME"] = os.path.join(_STATE_HOME, "cache")
 
 WITNESS = {
     "AC-3": "Mixed per-query paths reorder/drop results or invalid batch accepted",

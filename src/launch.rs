@@ -7,6 +7,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::util::{cache_dir, create_private_dir};
+
 const PREAMBLE: &str = include_str!("../prompts/preamble.md");
 
 /// A cache file of another preamble text that no call used for this long is removed.
@@ -153,14 +155,6 @@ fn utf8_path(file: &Path) -> Result<&str, String> {
     })
 }
 
-fn cache_dir(xdg: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    let base = xdg
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|h| h.join(".cache")))?;
-    Some(base.join("tilth"))
-}
-
 /// The bundled preamble, one empty line, and the bytes of `file` unchanged.
 /// The bundled text comes first, so the first line stays the tilth heading.
 fn joined_preamble(file: &Path) -> io::Result<Vec<u8>> {
@@ -256,38 +250,6 @@ fn remove_stale_preambles(dir: &Path, keep: &str, source: Option<&Path>) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-/// Create the cache dir and refuse one that another user can change.
-/// Another user who can write the dir can swap the preamble before the harness reads it.
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    let meta = std::fs::symlink_metadata(dir)?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::geteuid() };
-    // Group write is allowed: with umask 002 (Debian and Ubuntu), a dir is 0775 and its group
-    // is the user's private group.
-    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} must be a directory that you own and that other users cannot write",
-                dir.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir)
 }
 
 #[cfg(unix)]

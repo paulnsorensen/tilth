@@ -1,8 +1,49 @@
 //! Shared utilities: atomic file writes, and the `FileRevision` disk
 //! freshness signature used by the outline/parse caches and the deps index.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) fn cache_dir(xdg: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = xdg
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".cache")))?;
+    Some(base.join("tilth"))
+}
+
+/// Create the cache dir and refuse one that another user can change.
+#[cfg(unix)]
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    // Group write is allowed: with umask 002 (Debian and Ubuntu), a dir is 0775 and its group
+    // is the user's private group.
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be a directory that you own and that other users cannot write",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
 
 /// A cheap disk revision. Unix identity detects replacement and restored mtimes.
 /// Coarse or unreliable filesystem change times cannot prove snapshot consistency.

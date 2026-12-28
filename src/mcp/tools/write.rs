@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::Value;
 
@@ -76,6 +77,7 @@ pub(crate) fn tool_write(
     let _display_base = crate::format::set_display_base(cwd);
 
     let ctx = SectionCtx {
+        started: Instant::now(),
         cwd,
         session,
         cache,
@@ -154,6 +156,7 @@ fn settle_shown(results: &mut [String], mut shown: Vec<(usize, Shown)>, session:
 /// cwd (anchor root for relative paths), the session store, the diff flag, and
 /// the printed unseen-match refusal of the current section, if any.
 struct SectionCtx<'a> {
+    started: Instant,
     cwd: &'a Path,
     session: &'a Session,
     cache: &'a OutlineCache,
@@ -221,6 +224,25 @@ fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<St
         )));
     }
     let session = ctx.session;
+    // A confirmation may itself move a file. Recover the actual operations
+    // before taking either lock, then validate the hold against the locked read.
+    let held = section
+        .hold
+        .map(|id| take_held(id, path, session))
+        .transpose()?;
+    let ops = held.as_ref().map_or(&section.ops, |(_, edit)| &edit.ops);
+    let remaining = crate::timeout::request_timeout().saturating_sub(ctx.started.elapsed());
+    let _locks = match super::write_lock::acquire(path, ops, ctx.cwd, remaining) {
+        Ok(locks) => locks,
+        Err(error) => {
+            // Contention is retryable. We haven't even checked the live tag yet.
+            if let (Some(id), Some((tag, edit))) = (section.hold, held) {
+                session.hold_edit(&crate::edit::normalize_path_key(path), id, tag, edit);
+            }
+            return Err(error);
+        }
+    };
+    let section = held.as_ref().map_or(section, |(_, edit)| edit);
     // Read live content (missing file is allowed only for a tagless seed).
     let live = match std::fs::read_to_string(path) {
         Ok(c) => c,
@@ -246,8 +268,15 @@ fn commit_section(section: &Section, path: &Path, ctx: &SectionCtx) -> Result<St
         }
     };
 
-    if let Some(id) = section.hold {
-        return confirm_held(id, path, &live, ctx);
+    if held
+        .as_ref()
+        .is_some_and(|(tag, _)| compute_file_hash(&live) != *tag)
+    {
+        return Err(TilthError::EditRejected(format!(
+            "Edit rejected for {}: the file changed since the held edit was refused, so \
+             nothing was written. Read the lines to edit and send the edit again.",
+            crate::format::display_path(path)
+        )));
     }
 
     let section = fill_live_tag(section, path, session, &live);
@@ -391,26 +420,17 @@ fn map_edit_error(e: EditError, path: &Path, tag: u16) -> TilthError {
     e.into()
 }
 
-/// Apply the section that an earlier refusal held for `path` as hold `id`.
-/// A held edit works once, and only while the file still has the tag that the
-/// refusal was made against. Any other state writes nothing and says why.
-fn confirm_held(id: u32, path: &Path, live: &str, ctx: &SectionCtx) -> Result<String, TilthError> {
+/// Consume a held section once. The caller checks its original tag under lock.
+fn take_held(id: u32, path: &Path, session: &Session) -> Result<(u16, Section), TilthError> {
     let key = crate::edit::normalize_path_key(path);
     let p = crate::format::display_path(path);
-    let Some((tag, held)) = ctx.session.take_held_edit(&key, id) else {
-        return Err(TilthError::EditRejected(format!(
+    session.take_held_edit(&key, id).ok_or_else(|| {
+        TilthError::EditRejected(format!(
             "Edit rejected for {p}: held edit expired; resend the section. No held edit {} \
              exists for this file (it was used, dropped, or never made), so nothing was written.",
             crate::edit::tag::format_hold(id)
-        )));
-    };
-    if compute_file_hash(live) != tag {
-        return Err(TilthError::EditRejected(format!(
-            "Edit rejected for {p}: the file changed since the held edit was refused, so \
-             nothing was written. Read the lines to edit and send the edit again."
-        )));
-    }
-    commit_section(&held, path, ctx)
+        ))
+    })
 }
 
 /// Turn a refusal whose only reason is unseen `rewrite` or `replace_text
