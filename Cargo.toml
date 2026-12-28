@@ -61,6 +61,8 @@ tree-sitter-kotlin-sg = "0.4.1"
 tree-sitter-elixir = "0.3"
 tree-sitter-bash = "0.25.1"
 tree-sitter-md = "0.5"
+tree-sitter-json = "0.24"
+tree-sitter-yaml = "0.7"
 
 # Structural matching over the cached tree-sitter documents.
 # Exact pin: structural.rs mirrors ast-grep-core 0.45.3 single_matcher; bump both together.

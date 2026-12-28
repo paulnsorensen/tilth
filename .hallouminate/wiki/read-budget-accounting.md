@@ -36,6 +36,12 @@ caught it. If you touch savings accounting, **write one test per site** and use
 a large-markdown fixture for the general path (`tool_read_auto_large_markdown_returns_outline`
 is the shape reference).
 
+Large JSON, YAML, and TOML use this general path and keep the `[keys]`
+view. A bracketed range in that view is outline metadata, not read coverage.
+A caller must read `path#start-end` to authorize edits to the returned numbered
+source. The live test `test_workflow_items_have_exact_ranges_and_require_a_source_read`
+checks both sides of that boundary.
+
 ## Why a `<= budget` assertion cannot catch a budget regression
 
 `truncate` flat-reserves **50 header tokens**. The actual header is shorter than

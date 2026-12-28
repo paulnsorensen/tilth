@@ -91,6 +91,9 @@ The server has three tools. Each tool requires `cwd`, the absolute path of your 
 | `tilth_search` | Find symbols, text, and regexes. Takes `queries`. An entry can also be an ast-grep `pattern` or a `follow` entry that fetches callers, callees, siblings, or tests. |
 | `tilth_write` | Edit files. Takes `edits` with the tags that reads and searches print. |
 
+Large JSON, YAML, and TOML files have key and list-item outlines within the parse limits.
+Read a displayed range with `path#start-end` to get the exact source before editing.
+
 The served instructions and tool descriptions are in [prompts/](prompts/). [AGENTS.md](AGENTS.md) is a copy of the instructions.
 [docs/mcp.md](docs/mcp.md) describes the edit model and structural search in more detail.
 
