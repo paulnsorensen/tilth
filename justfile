@@ -29,3 +29,7 @@ check-benchmark:
 # Run one command with the same sccache setup, e.g. `just verify cargo test edit`.
 verify *args:
     python3 scripts/verify.py "$@"
+
+# Run one unattended harness-climb round; see docs/climb.md. Add --dry-run to stop before any push or PR.
+climb *args:
+    python3 scripts/climb_round.py "$@"

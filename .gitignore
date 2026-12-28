@@ -7,6 +7,7 @@ spikes/*/target/
 # Internal docs (reviews, feedback, specs). The public reference pages that README.md links stay tracked.
 /docs/*
 !/docs/cli.md
+!/docs/climb.md
 !/docs/hosts.md
 !/docs/mcp.md
 
