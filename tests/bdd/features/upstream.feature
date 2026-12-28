@@ -162,3 +162,71 @@ Feature: Upstream language regressions stay fixed
       """
       int ns::Nested::far() { return 6; }
       """
+
+  @issue467
+  Scenario: Rust callers survive a quote inside a raw string
+    Given the file "src/upstream/target.rs" contains exactly
+      """
+      pub fn fzz() {}
+      """
+    And the file "src/upstream/raw.rs" contains exactly
+      """
+      use crate::upstream::target;
+      fn with_raw_string() {
+          let s = r#"a " b"#;
+          target::fzz();
+      }
+      """
+    And the file "src/upstream/text.rs" contains exactly
+      """
+      use crate::upstream::target;
+      fn only_mentions() {
+          // fzz();
+          let s = "fzz();";
+          /* fzz(); */
+      }
+      """
+    When I search for "fzz"
+    Then the search resolves "fzz" in "src/upstream/target.rs" at line 1
+      """
+      pub fn fzz() {}
+      """
+    And the search callers are exactly
+      """
+      src/upstream/raw.rs:4 with_raw_string
+      """
+    When I search for "fzz"
+    Then the search callers are exactly
+      """
+      src/upstream/raw.rs:4 with_raw_string
+      """
+
+  @issue467
+  Scenario: Bash callers survive an apostrophe inside a heredoc
+    Given the file "upstream/target.sh" contains exactly
+      """
+      fzz() {
+        echo hi
+      }
+      """
+    And the file "upstream/heredoc.sh" contains exactly
+      """
+      source ./target.sh
+      with_heredoc() {
+        cat <<EOF
+      don't
+      EOF
+        fzz
+      }
+      """
+    When I search for "fzz"
+    Then the search resolves "fzz" in "upstream/target.sh" at line 1
+      """
+      fzz() {
+        echo hi
+      }
+      """
+    And the search callers are exactly
+      """
+      upstream/heredoc.sh:6 with_heredoc
+      """

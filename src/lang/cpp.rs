@@ -11,7 +11,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: None,
     manifests: &[],
-    has_lifetimes: false,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
     definitions: DEFAULT_DEFS,

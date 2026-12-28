@@ -19,7 +19,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: Some(SIBLING_QUERY),
     manifests: &["build.sbt"],
-    has_lifetimes: false,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
     definitions: DEFAULT_DEFS,
@@ -27,6 +26,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     canonical_anchor: crate::lang::scala::canonical_anchor,
     attach_leading_adornment: crate::lang::scala::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
+        names: crate::lang::spec::NameRule::DOLLAR,
         structural: Some(ast_grep_language::SupportLang::Scala),
         import_line,
         outline_label,

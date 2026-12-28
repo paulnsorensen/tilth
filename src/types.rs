@@ -43,17 +43,6 @@ pub enum Lang {
     Make,
 }
 
-impl Lang {
-    /// Returns `true` if the language uses `'` for lifetime ticks (`'a`,
-    /// `'static`) rather than as a string/char delimiter.
-    ///
-    /// Lexers that scan `'` must disambiguate a lifetime from a single-quoted
-    /// literal; only Rust needs the lifetime branch.
-    pub(crate) fn has_lifetimes(self) -> bool {
-        crate::lang::spec::spec(self).has_lifetimes
-    }
-}
-
 /// File type as detected by extension. Determines outline strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileType {
