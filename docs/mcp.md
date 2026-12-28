@@ -78,7 +78,7 @@ Result from this repository:
 ```
 
 - `language` is one of `rust`, `typescript`, `tsx`, `javascript`, `python`, `go`, `java`, `scala`, `c`, `c++`, `ruby`, `php`, `swift`, `kotlin`, `c#`, `elixir`, or `bash`.
-- `typescript` matches `.ts` files only. Use `tsx` for `.tsx` files.
+- `javascript` matches `.js`, `.jsx`, `.mjs`, and `.cjs`. `typescript` matches `.ts`, `.mts`, and `.cts`, including declaration files. Use `tsx` for `.tsx` files.
 - Each match is `[start_line, end_line, start_byte, end_byte]`. A fifth element maps each capture name to its ranges.
 - Results hold ranges, not source text. Read the ranges before you use a `rewrite` op.
 - An invalid pattern or an unknown language fails. It does not fall back to a text search.

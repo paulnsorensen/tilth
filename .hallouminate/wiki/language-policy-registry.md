@@ -2,7 +2,7 @@
 
 LangSpec owns language-specific decisions used by shared code.
 Generic consumers select policy fields or callbacks instead of comparing language identities.
-This boundary preserves behavior across the 19 supported languages and 39 filename forms.[^1]
+The original regression matrix covers 19 languages and 39 filename forms.[^1]
 
 ## Policy ownership
 
@@ -39,9 +39,11 @@ LangSpec preserves source filename ranking separately from language detection.
 Search uses a separate extension-policy map built from SPEC records.
 This prevents a refactor from adding detection aliases or changing basename eligibility.[^6]
 
-JavaScript ranks `.mjs` and `.cjs` as source candidates without adding them to language detection.
-Those forms remain outside the preferred basename-source set.
-Case sensitivity, ranking ties, and fallback ordering remain unchanged.[^7]
+Language detection maps `.mjs` and `.cjs` to JavaScript and `.mts` and `.cts` to TypeScript, including `.d.mts` and `.d.cts`.
+JavaScript keeps source priority for `.mjs` and `.cjs`; `.mts` and `.cts` keep the default priority.
+None of these extensions qualifies for preferred basename search.
+Case sensitivity, ranking ties, and fallback ordering remain unchanged.
+The import resolver accepts explicit module filenames but does not try these extensions for extensionless paths or directory indexes.[^7]
 
 Overview test detection also preserves legacy behavior.
 Filename rules scan all code files, while inline markers use only the primary language.
@@ -60,7 +62,7 @@ Policy changes do not authorize new parsers, languages, or filename aliases.
 [^4]: `src/index/bloom.rs:180-203` (`IdentifierIter::new` after the main cache-freshness merge).
 [^5]: `src/read/imports.rs:23-68`; `src/read/imports/python_scope.rs:281-299`.
 [^6]: `src/lang/mod.rs:76-118`.
-[^7]: `src/lang/javascript.rs:35-42`; `src/search/mod.rs` source-priority and basename characterization tests.
+[^7]: `src/lang/javascript.rs` and `src/lang/typescript.rs` SPEC extensions; `src/search/mod.rs` source-priority and basename tests; `src/read/imports.rs` test `module_import_requires_explicit_extension`.
 [^8]: `src/overview.rs` test_style and its characterization tests.
 
-_Source: PR #283 LangSpec cleanup and approved behavior-preserving scope · Updated: 2026-09-30._
+_Source: PR #283 LangSpec cleanup and the module-extension port from `jahala/tilth@1329fbbe` · Updated: 2026-12-28 · Supersedes: the module extension detection policy in PR #283._
