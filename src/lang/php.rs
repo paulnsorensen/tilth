@@ -28,6 +28,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::php::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::Php),
+        outline_body_kinds: &["property_hook_list"],
         pattern_preamble: "<?php ",
         search_priority: 9,
         search_extensions: &["php"],

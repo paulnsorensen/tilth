@@ -1,5 +1,6 @@
 use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 use crate::types::{Lang, OutlineEntry, OutlineKind};
+use tree_sitter::{Node, Point};
 
 /// Get the tree-sitter Language for a given Lang variant.
 pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
@@ -80,8 +81,28 @@ pub(crate) fn walk_top_level(
     lines: &[&str],
     lang: Lang,
 ) -> Vec<OutlineEntry> {
+    walk_entries(root, lines, lang, false)
+}
+
+/// Read the same declaration tree as the outline, with headers for every entry.
+pub(crate) fn signature_entries(
+    content: &str,
+    lang: Lang,
+    tree: Option<&tree_sitter::Tree>,
+) -> Vec<OutlineEntry> {
+    if let Some(tree) = tree {
+        let lines: Vec<_> = content.lines().collect();
+        walk_entries(tree.root_node(), &lines, lang, true)
+    } else if let Some((tree, lines)) = parse_outline(content, lang) {
+        walk_entries(tree.root_node(), &lines, lang, true)
+    } else {
+        Vec::new()
+    }
+}
+
+fn walk_entries(root: Node, lines: &[&str], lang: Lang, all_signatures: bool) -> Vec<OutlineEntry> {
     let mut cursor = root.walk();
-    collect_sibling_entries(root.children(&mut cursor), lines, lang, 0)
+    collect_sibling_entries(root.children(&mut cursor), lines, lang, 0, all_signatures)
 }
 
 /// Convert a sibling sequence into entries while associating only contiguous,
@@ -91,6 +112,7 @@ fn collect_sibling_entries<'tree>(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Vec<OutlineEntry> {
     let spec = crate::lang::spec::spec(lang);
     let policy = spec.attach_leading_adornment;
@@ -105,11 +127,12 @@ fn collect_sibling_entries<'tree>(
                 lines,
                 lang,
                 depth,
+                all_signatures,
             ));
             pending.clear();
             continue;
         }
-        if let Some(mut entry) = node_to_entry(child, lines, lang, depth) {
+        if let Some(mut entry) = node_to_entry(child, lines, lang, depth, all_signatures) {
             let attach_pending = pending.last().is_some_and(|last| contiguous(*last, child))
                 && pending
                     .iter()
@@ -181,26 +204,38 @@ fn node_to_entry(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Option<OutlineEntry> {
-    if let Some(entry) =
-        (crate::lang::spec::spec(lang).policy.special_outline)(node, lines, lang, depth)
-    {
+    if let Some(entry) = (crate::lang::spec::spec(lang).policy.special_outline)(
+        node,
+        lines,
+        lang,
+        depth,
+        all_signatures,
+    ) {
         return Some(entry);
     }
     let kind_str = node.kind();
     let spec = crate::lang::spec::spec(lang);
     let canonical = (spec.canonical_anchor)(node);
     let span_start_line = (spec.semantic_start)(node, canonical, lines);
-    if spec.definition_wrappers.contains(&kind_str) {
+    // Keep anonymous default exports in signature reads without adding an outline symbol.
+    let summarize_export_value =
+        all_signatures && kind_str == "export_statement" && callable_value(node).is_some();
+    if spec.definition_wrappers.contains(&kind_str) && !summarize_export_value {
         let (mut entry, inner, unnamed_wrapper) =
             if let Some(inner) = node.child_by_field_name("definition") {
-                (node_to_entry(inner, lines, lang, depth)?, inner, false)
+                (
+                    node_to_entry(inner, lines, lang, depth, all_signatures)?,
+                    inner,
+                    false,
+                )
             } else {
                 // Some grammars, such as JavaScript, expose wrapped declarations as unnamed children.
                 let mut cursor = node.walk();
                 let mut found = None;
                 for child in node.children(&mut cursor) {
-                    if let Some(entry) = node_to_entry(child, lines, lang, depth) {
+                    if let Some(entry) = node_to_entry(child, lines, lang, depth, all_signatures) {
                         found = Some((entry, child, true));
                         break;
                     }
@@ -220,7 +255,7 @@ fn node_to_entry(
     let start_line = canonical.start_position().row as u32 + 1;
     let end_line = node.end_position().row as u32 + 1;
 
-    let (kind, name, signature) = match kind_str {
+    let (kind, name) = match kind_str {
         // Functions
         "function_declaration"
         | "function_definition"
@@ -245,8 +280,7 @@ fn node_to_entry(
                         "<anonymous>".into()
                     }
                 });
-            let sig = extract_signature(start_line, lines);
-            (OutlineKind::Function, name, Some(sig))
+            (OutlineKind::Function, name)
         }
 
         // Classes & structs
@@ -255,11 +289,11 @@ fn node_to_entry(
                 .or_else(|| find_child_text(node, "identifier", lines))
                 .or_else(|| (spec.definitions.extract_name)(node, lines))
                 .unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Class, name, None)
+            (OutlineKind::Class, name)
         }
         "struct_item" | "struct_declaration" | "struct_specifier" => {
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Struct, name, None)
+            (OutlineKind::Struct, name)
         }
 
         // Interfaces & traits
@@ -270,23 +304,23 @@ fn node_to_entry(
         | "trait_definition"
         | "protocol_declaration" => {
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Interface, name, None)
+            (OutlineKind::Interface, name)
         }
         "type_item" | "type_definition" | "typealias_declaration" => {
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::TypeAlias, name, None)
+            (OutlineKind::TypeAlias, name)
         }
 
         // Enums
         "enum_item" | "enum_declaration" | "enum_definition" => {
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Enum, name, None)
+            (OutlineKind::Enum, name)
         }
 
         // Impl blocks (Rust)
         "impl_item" => {
             let name = find_child_text(node, "type", lines).unwrap_or_else(|| "<impl>".into());
-            (OutlineKind::Module, format!("impl {name}"), None)
+            (OutlineKind::Module, format!("impl {name}"))
         }
 
         // Objects (Scala companion objects, singletons; Kotlin object declarations)
@@ -295,7 +329,7 @@ fn node_to_entry(
                 .or_else(|| find_child_text(node, "identifier", lines))
                 .or_else(|| (spec.definitions.extract_name)(node, lines))
                 .unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Module, name, None)
+            (OutlineKind::Module, name)
         }
 
         // Constants and variables
@@ -304,17 +338,17 @@ fn node_to_entry(
                 .or_else(|| first_identifier_text(node, lines))
                 .or_else(|| extract_definition_name(node, lines))
                 .unwrap_or_else(|| "<const>".into());
-            (OutlineKind::Constant, name, None)
+            (OutlineKind::Constant, name)
         }
         "val_definition" => {
             let name = first_identifier_text(node, lines).unwrap_or_else(|| "<val>".into());
-            (OutlineKind::ImmutableVariable, name, None)
+            (OutlineKind::ImmutableVariable, name)
         }
         "lexical_declaration" | "variable_declaration" | "var_definition" | "var_declaration" => {
             let name = first_identifier_text(node, lines)
                 .or_else(|| extract_definition_name(node, lines))
                 .unwrap_or_else(|| "<var>".into());
-            (OutlineKind::Variable, name, None)
+            (OutlineKind::Variable, name)
         }
 
         // Properties (C#, Swift, Kotlin)
@@ -322,8 +356,7 @@ fn node_to_entry(
             let name = find_child_text(node, "name", lines)
                 .or_else(|| first_identifier_text(node, lines))
                 .unwrap_or_else(|| "<property>".into());
-            let sig = extract_signature(start_line, lines);
-            (OutlineKind::Property, name, Some(sig))
+            (OutlineKind::Property, name)
         }
 
         // Imports — collect as a group
@@ -336,7 +369,7 @@ fn node_to_entry(
         | "use_item"
         | "using_directive" => {
             let text = node_text(node, lines);
-            (OutlineKind::Import, text, None)
+            (OutlineKind::Import, text)
         }
 
         // Exports — `export` is a modifier on a wrapped declaration, not a
@@ -351,7 +384,7 @@ fn node_to_entry(
         "export_statement" => {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                if let Some(mut inner) = node_to_entry(child, lines, lang, depth) {
+                if let Some(mut inner) = node_to_entry(child, lines, lang, depth, all_signatures) {
                     // `export` is an ownership adornment; keep the inner
                     // declaration's canonical anchor and extend its span.
                     inner.span_start_line = inner.span_start_line.min(span_start_line);
@@ -366,7 +399,7 @@ fn node_to_entry(
                 .strip_prefix("export ")
                 .map(str::to_string)
                 .unwrap_or(raw);
-            (OutlineKind::Export, name, None)
+            (OutlineKind::Export, name)
         }
 
         // Module declarations
@@ -377,7 +410,7 @@ fn node_to_entry(
         | "namespace_definition"
         | "file_scoped_namespace_declaration" => {
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<module>".into());
-            (OutlineKind::Module, name, None)
+            (OutlineKind::Module, name)
         }
 
         _ => return None,
@@ -399,10 +432,22 @@ fn node_to_entry(
         // Namespaces are transparent wrappers — don't consume a depth level,
         // so classes inside namespaces still collect their methods.
         let child_depth = if is_namespace { depth } else { depth + 1 };
-        collect_children(node, lines, lang, child_depth)
+        collect_children(node, lines, lang, child_depth, all_signatures)
     } else {
         Vec::new()
     };
+
+    let signature = (all_signatures
+        || matches!(kind, OutlineKind::Function | OutlineKind::Property))
+    .then(|| {
+        extract_signature(
+            node,
+            canonical.start_position().row,
+            signature_end(node, kind, lang),
+            lines,
+            lang,
+        )
+    });
 
     // Extract doc comment if present
     let doc = extract_doc(node, lines);
@@ -431,6 +476,7 @@ fn collect_children(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Vec<OutlineEntry> {
     let mut cursor = node.walk();
 
@@ -443,45 +489,205 @@ fn collect_children(
 
     let parent = body.unwrap_or(node);
     let mut cursor = parent.walk();
-    collect_sibling_entries(parent.children(&mut cursor), lines, lang, depth)
+    collect_sibling_entries(
+        parent.children(&mut cursor),
+        lines,
+        lang,
+        depth,
+        all_signatures,
+    )
 }
 
-/// Extract the canonical declaration line as a signature.
-fn extract_signature(start_line: u32, lines: &[&str]) -> String {
-    let start_row = start_line.saturating_sub(1) as usize;
-    if start_row < lines.len() {
-        let line = lines[start_row].trim();
-        // Truncate at opening brace
-        if let Some(pos) = line.find('{') {
-            return line[..pos].trim().to_string();
-        }
-        if line.ends_with(':') {
-            // Python — truncate at trailing colon (for `def foo(x: int):` etc.)
-            if let Some(pos) = line.rfind(':') {
-                return line[..pos].trim().to_string();
-            }
-        }
-        // Elixir — truncate at ` do` (block form) or `, do:` (keyword form).
-        // Safe for other languages: C/Java/Go/Rust hit the `{` branch above,
-        // Python hits the `:` branch. Only Elixir uses ` do` as a block delimiter.
-        if let Some(pos) = line.rfind(" do") {
-            let after = &line[pos + 3..];
-            if after.is_empty() || after.starts_with('\n') {
-                return line[..pos].trim().to_string();
-            }
-        }
-        if let Some(pos) = line.find(", do:") {
-            return line[..pos].trim().to_string();
-        }
-        // Full first line, truncated
-        if line.len() > 120 {
-            format!("{}...", crate::types::truncate_str(line, 117))
-        } else {
-            line.to_string()
-        }
+/// Format the source between the canonical declaration row and its AST body.
+fn extract_signature(
+    node: Node,
+    start_row: usize,
+    end: Point,
+    lines: &[&str],
+    lang: Lang,
+) -> String {
+    const MAX_LEN: usize = 120;
+    const ELISION: &str = " … ";
+    // Keep a same-line export prefix but not an enclosing class or earlier sibling.
+    let prefix = node.parent().filter(|parent| {
+        parent.kind() == "export_statement" && parent.start_position().row == start_row
+    });
+    let scope = prefix.unwrap_or(node);
+    let start = scope.start_position();
+    let mut from = if start.row < start_row {
+        Point::new(start_row, 0)
     } else {
-        String::new()
+        start
+    };
+    let attach = crate::lang::spec::spec(lang).attach_leading_adornment;
+    let mut previous = scope.prev_sibling();
+    while let Some(adornment) = previous
+        .filter(|part| part.start_position().row == start_row && attach(*part, Some(scope), lines))
+    {
+        from = adornment.start_position();
+        previous = adornment.prev_sibling();
     }
+    let mut text = String::new();
+    if signature_rows(from, end, lines).any(|row| row.contains(['/', '#'])) {
+        let mut cursor = scope.walk();
+        while cursor.node().start_position() < end {
+            let part = cursor.node();
+            if is_signature_comment(part) {
+                if part.end_position() > from {
+                    join_signature_rows(
+                        &mut text,
+                        signature_rows(from, part.start_position(), lines),
+                    );
+                    from = part.end_position();
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break;
+                }
+            }
+            if cursor.node() == scope {
+                break;
+            }
+        }
+    }
+    join_signature_rows(&mut text, signature_rows(from, end, lines));
+    text.truncate(text.trim_end_matches([',', ' ']).len());
+    if text.len() > MAX_LEN {
+        let tail_len = (MAX_LEN - ELISION.len()) / 4;
+        let head = text.floor_char_boundary(MAX_LEN - ELISION.len() - tail_len);
+        let tail = text.ceil_char_boundary(text.len() - tail_len);
+        return format!(
+            "{}{ELISION}{}",
+            text[..head].trim_end(),
+            text[tail..].trim_start()
+        );
+    }
+    text
+}
+
+fn signature_rows<'a>(from: Point, to: Point, lines: &'a [&str]) -> impl Iterator<Item = &'a str> {
+    lines
+        .iter()
+        .enumerate()
+        .take(to.row + 1)
+        .skip(from.row)
+        .filter_map(move |(row, line)| {
+            let start = if row == from.row { from.column } else { 0 };
+            let end = if row == to.row {
+                to.column.min(line.len())
+            } else {
+                line.len()
+            };
+            line.get(start..end)
+        })
+}
+
+fn join_signature_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
+    for row in rows {
+        let row = row.trim();
+        if row.is_empty() {
+            continue;
+        }
+        let closes = row.starts_with([')', ']', '}', '>']);
+        if closes && text.ends_with(',') {
+            text.pop();
+        }
+        if !text.is_empty()
+            && !closes
+            && !row.starts_with(',')
+            && !text.ends_with(['(', '[', '{', '<'])
+        {
+            text.push(' ');
+        }
+        text.push_str(row);
+    }
+}
+
+fn is_signature_comment(node: Node) -> bool {
+    node.is_extra() && node.kind().contains("comment")
+}
+
+fn header_delimiter(kind: &str) -> bool {
+    matches!(kind, "=" | ":" | ";" | "end")
+}
+
+fn callable_value(node: Node) -> Option<Node> {
+    node.child_by_field_name("value")
+        .filter(|value| value.child_by_field_name("body").is_some())
+}
+
+/// Stop at a direct body child, never at braces inside a parameter or return type.
+fn signature_end(node: Node, kind: OutlineKind, lang: Lang) -> Point {
+    let body = node.child_by_field_name("body");
+    let value = callable_value(node);
+    let bodies = crate::lang::spec::spec(lang).policy.outline_body_kinds;
+    let mut end = node.start_position();
+    let mut after_equals = false;
+    let mut cursor = node.walk();
+    for part in node.children(&mut cursor) {
+        let part_kind = part.kind();
+        if Some(part) == body || bodies.contains(&part_kind) {
+            break;
+        }
+        if is_signature_comment(part) {
+            continue;
+        }
+        // A declaration can assign or export a callable without naming it.
+        if Some(part) == value {
+            return signature_end(part, OutlineKind::Function, lang);
+        }
+        if part_kind == "variable_declarator" {
+            if let Some(callable) = callable_value(part) {
+                return signature_end(callable, OutlineKind::Function, lang);
+            }
+        }
+        if kind == OutlineKind::Property
+            && (after_equals || matches!(part_kind, "property_delegate" | "property_element"))
+        {
+            end = property_value_end(part, end);
+            if part.end_position().row > part.start_position().row {
+                break;
+            }
+        } else if !header_delimiter(part_kind) {
+            end = part.end_position();
+        }
+        after_equals = part_kind == "=";
+    }
+    end
+}
+
+/// Keep an initializer's first line as a type hint, up to any unclosed bracket.
+fn property_value_end(value: Node, mut end: Point) -> Point {
+    let row = value.start_position().row;
+    let mut before_open = None;
+    let mut cursor = value.walk();
+    loop {
+        let part = cursor.node();
+        if part.start_position().row > row {
+            break;
+        }
+        if part.end_position().row > row {
+            if before_open.is_some() || !cursor.goto_first_child() {
+                break;
+            }
+            continue;
+        }
+        match part.kind() {
+            "{" | "(" | "[" => before_open = Some(end),
+            "}" | ")" | "]" => before_open = None,
+            _ => {}
+        }
+        if !header_delimiter(part.kind()) && !is_signature_comment(part) {
+            end = part.end_position();
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+    before_open.unwrap_or(end)
 }
 
 /// Find a named child and return its text.
@@ -591,41 +797,51 @@ fn elixir_call_to_entry(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Option<OutlineEntry> {
     let target = node.child_by_field_name("target")?;
     let keyword = node_text(target, lines);
     let start_line = node.start_position().row as u32 + 1;
     let end_line = node.end_position().row as u32 + 1;
 
-    let (kind, name, signature) = match keyword.as_str() {
+    let (kind, name) = match keyword.as_str() {
         "defmodule" => {
             let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Module, name, None)
+            (OutlineKind::Module, name)
         }
         kw if ELIXIR_DEF_KEYWORDS.contains(&kw) => {
             let name = elixir_func_name(node, lines)?;
-            let sig = extract_signature(start_line, lines);
-            (OutlineKind::Function, name, Some(sig))
+            (OutlineKind::Function, name)
         }
-        "defstruct" | "defexception" => (OutlineKind::Struct, keyword.clone(), None),
+        "defstruct" | "defexception" => (OutlineKind::Struct, keyword.clone()),
         "defprotocol" => {
             let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Interface, name, None)
+            (OutlineKind::Interface, name)
         }
         "defimpl" => {
             let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Module, format!("impl {name}"), None)
+            (OutlineKind::Module, format!("impl {name}"))
         }
         "use" | "import" | "alias" | "require" => {
             let text = node_text(node, lines);
-            (OutlineKind::Import, text, None)
+            (OutlineKind::Import, text)
         }
         _ => return None,
     };
 
+    let signature = (all_signatures || kind == OutlineKind::Function).then(|| {
+        extract_signature(
+            node,
+            node.start_position().row,
+            elixir_signature_end(node, lines),
+            lines,
+            lang,
+        )
+    });
+
     // Collect children for modules, protocols, impls
     let children = if matches!(kind, OutlineKind::Module | OutlineKind::Interface) && depth < 1 {
-        elixir_collect_children(node, lines, lang, depth + 1)
+        elixir_collect_children(node, lines, lang, depth + 1, all_signatures)
     } else {
         Vec::new()
     };
@@ -645,6 +861,32 @@ fn elixir_call_to_entry(
     })
 }
 
+/// An inline Elixir body is the top-level `do:` argument, not a default
+/// expression or a nested keyword used by the function head.
+fn elixir_signature_end(node: Node, lines: &[&str]) -> Point {
+    if let Some(args) = super::treesitter::elixir_arguments(node) {
+        let mut cursor = args.walk();
+        for child in args.named_children(&mut cursor) {
+            if child.kind() != "keywords" {
+                continue;
+            }
+            let mut cursor = child.walk();
+            for pair in child.named_children(&mut cursor) {
+                if pair
+                    .child_by_field_name("key")
+                    .is_some_and(|key| node_text(key, lines).trim() == "do:")
+                {
+                    let before = pair
+                        .prev_named_sibling()
+                        .or_else(|| child.prev_named_sibling());
+                    return before.map_or(pair.start_position(), |arg| arg.end_position());
+                }
+            }
+        }
+    }
+    signature_end(node, OutlineKind::Function, Lang::Elixir)
+}
+
 /// Convert an Elixir `unary_operator` node (`@type`, `@typep`, `@opaque`) to an outline entry.
 fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<OutlineEntry> {
     let operand = node.child_by_field_name("operand")?;
@@ -658,7 +900,13 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
     match attr_name.as_str() {
         "type" | "typep" | "opaque" => {
             let name = elixir_type_name(operand, lines)?;
-            let sig = node_text(node, lines);
+            let sig = extract_signature(
+                node,
+                node.start_position().row,
+                node.end_position(),
+                lines,
+                Lang::Elixir,
+            );
             Some(OutlineEntry {
                 kind: OutlineKind::TypeAlias,
                 name,
@@ -672,7 +920,13 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
         }
         "callback" | "macrocallback" => {
             let name = elixir_callback_name(operand, lines)?;
-            let sig = node_text(node, lines);
+            let sig = extract_signature(
+                node,
+                node.start_position().row,
+                node.end_position(),
+                lines,
+                Lang::Elixir,
+            );
             Some(OutlineEntry {
                 kind: OutlineKind::Function,
                 name,
@@ -782,6 +1036,7 @@ fn elixir_collect_children(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Vec<OutlineEntry> {
     let mut cursor = node.walk();
 
@@ -791,7 +1046,13 @@ fn elixir_collect_children(
     };
 
     let mut cursor = do_block.walk();
-    collect_sibling_entries(do_block.children(&mut cursor), lines, lang, depth)
+    collect_sibling_entries(
+        do_block.children(&mut cursor),
+        lines,
+        lang,
+        depth,
+        all_signatures,
+    )
 }
 
 /// Extract @doc or @moduledoc text from the previous sibling of an Elixir definition.
@@ -877,8 +1138,9 @@ fn elixir_extract_doc_string(node: tree_sitter::Node, lines: &[&str]) -> Option<
 pub(crate) fn bash_special_outline(
     node: tree_sitter::Node,
     lines: &[&str],
-    _lang: Lang,
+    lang: Lang,
     _depth: usize,
+    all_signatures: bool,
 ) -> Option<OutlineEntry> {
     let name = match node.kind() {
         "variable_assignment" => assignment_name(node, lines).unwrap_or_else(|| "<var>".into()),
@@ -901,7 +1163,15 @@ pub(crate) fn bash_special_outline(
         start_line: node.start_position().row as u32 + 1,
         span_start_line: node.start_position().row as u32 + 1,
         end_line: node.end_position().row as u32 + 1,
-        signature: None,
+        signature: all_signatures.then(|| {
+            extract_signature(
+                node,
+                node.start_position().row,
+                node.end_position(),
+                lines,
+                lang,
+            )
+        }),
         children: Vec::new(),
         doc: extract_doc(node, lines),
     })
@@ -912,9 +1182,10 @@ pub(crate) fn elixir_special_outline(
     lines: &[&str],
     lang: Lang,
     depth: usize,
+    all_signatures: bool,
 ) -> Option<OutlineEntry> {
     match node.kind() {
-        "call" => elixir_call_to_entry(node, lines, lang, depth),
+        "call" => elixir_call_to_entry(node, lines, lang, depth, all_signatures),
         "unary_operator" => elixir_attr_to_entry(node, lines),
         _ => None,
     }
@@ -1103,7 +1374,7 @@ fn collect_located_entries(
             pending.extend(children.into_iter().rev());
             continue;
         }
-        if let Some(mut entry) = node_to_entry(node, lines, lang, 1) {
+        if let Some(mut entry) = node_to_entry(node, lines, lang, 1, false) {
             if is_path_line_entry_kind(entry.kind) {
                 entry.children.clear();
                 entries.push(LocatedEntry {
@@ -1186,7 +1457,7 @@ fn collect_deep_outline_entries(
         let mut cursor = node.walk();
         let children: Vec<_> = node.children(&mut cursor).collect();
         if expanded {
-            for mut entry in collect_sibling_entries(children.into_iter(), lines, lang, 1) {
+            for mut entry in collect_sibling_entries(children.into_iter(), lines, lang, 1, false) {
                 if is_path_line_entry_kind(entry.kind) {
                     entry.children.clear();
                     entries.push(entry);
@@ -1784,6 +2055,160 @@ main() {
         // `source\t./lib.sh` (tab separator) must be parsed correctly.
         let result = extract_import_source("source\t./lib/utils.sh", Some(Lang::Bash));
         assert_eq!(result, "./lib/utils.sh");
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::signature_entries;
+    use crate::types::Lang;
+
+    #[test]
+    fn headers_stop_at_language_body_nodes() {
+        let cases = [
+            (
+                Lang::JavaScript,
+                "function App({ title }, o = {}) { paint(); }",
+                "App",
+                "function App({ title }, o = {})",
+            ),
+            (
+                Lang::Rust,
+                "fn f(a: [u8; { 1 }]) -> [u8; { 2 }] { a }",
+                "f",
+                "fn f(a: [u8; { 1 }]) -> [u8; { 2 }]",
+            ),
+            (
+                Lang::Rust,
+                "#[inline] pub fn fast() { work() }",
+                "fast",
+                "#[inline] pub fn fast()",
+            ),
+            (
+                Lang::C,
+                "static struct { int x; } g(void) { return y; }",
+                "g",
+                "static struct { int x; } g(void)",
+            ),
+            (
+                Lang::Go,
+                "package p\nfunc put(v interface{}) struct{ A int } { return x }",
+                "put",
+                "func put(v interface{}) struct{ A int }",
+            ),
+            (
+                Lang::Python,
+                "def f(a = {}, b: int = 1) -> dict[str, int]: return {}",
+                "f",
+                "def f(a = {}, b: int = 1) -> dict[str, int]",
+            ),
+            (
+                Lang::Scala,
+                "def one(a: Int): Int = a",
+                "one",
+                "def one(a: Int): Int",
+            ),
+            (
+                Lang::Ruby,
+                "def app=(base)\n  @app = base\nend",
+                "app=",
+                "def app=(base)",
+            ),
+            (Lang::Ruby, "def sum(a) = a + 1", "sum", "def sum(a)"),
+            (
+                Lang::CSharp,
+                "class A { int Run(string s = \"{\") => 1; }",
+                "Run",
+                "int Run(string s = \"{\")",
+            ),
+            (
+                Lang::CSharp,
+                "class A { public int Q { get; set; } = 1; }",
+                "Q",
+                "public int Q",
+            ),
+            (
+                Lang::Php,
+                "<?php\nclass A { function run($o = '{'): array { return []; } }",
+                "run",
+                "function run($o = '{'): array",
+            ),
+            (
+                Lang::Swift,
+                "class A { func run(o: () -> Void = {}, b: Int) -> Int { 1 } }",
+                "run",
+                "func run(o: () -> Void = {}, b: Int) -> Int",
+            ),
+            (
+                Lang::Kotlin,
+                "class A { fun run(a: () -> Unit = {}, b: Int): Int = 1 }",
+                "run",
+                "fun run(a: () -> Unit = {}, b: Int): Int",
+            ),
+            (
+                Lang::Kotlin,
+                "val sink by lazy(NONE) {\n  make()\n}\n",
+                "sink",
+                "val sink by lazy(NONE)",
+            ),
+            (
+                Lang::Elixir,
+                "defmodule A do\n  def put(%{state: s}, k \\\\ %{}) when k in 1..2 do k end\nend",
+                "put",
+                "def put(%{state: s}, k \\\\ %{}) when k in 1..2",
+            ),
+            (
+                Lang::Elixir,
+                "def one(%{a: b}), do: {b}",
+                "one",
+                "def one(%{a: b})",
+            ),
+            (
+                Lang::Elixir,
+                "defdelegate two(a), to: B",
+                "two",
+                "defdelegate two(a), to: B",
+            ),
+            (Lang::Bash, "a() { b; }; c() ( d )", "c", "c()"),
+        ];
+        for (lang, src, name, expected) in cases {
+            let entries = signature_entries(src, lang, None);
+            let entry = entries
+                .iter()
+                .flat_map(|entry| std::iter::once(entry).chain(&entry.children))
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{lang:?}: {name:?} absent from {entries:?}"));
+            assert_eq!(
+                entry.signature.as_deref(),
+                Some(expected),
+                "{lang:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_header_drops_comments_but_not_comment_tokens_in_strings() {
+        let src = "def f(\r\n    # line comment\r\n    marker = \"#\",\r\n) -> str:\r\n    return marker\r\n";
+        let entries = signature_entries(src, Lang::Python, None);
+        assert_eq!(
+            entries[0].signature.as_deref(),
+            Some("def f(marker = \"#\") -> str")
+        );
+    }
+
+    #[test]
+    fn long_header_keeps_unicode_boundaries_and_return_type() {
+        let params = "é".repeat(90);
+        let src = format!("fn f({params}: u8) -> Result<Answer, Error> {{ todo!() }}");
+        let entries = signature_entries(&src, Lang::Rust, None);
+        let signature = entries[0].signature.as_deref().unwrap();
+        assert!(signature.len() <= 120, "{signature}");
+        assert!(signature.starts_with("fn f(é"), "{signature}");
+        assert!(signature.contains(" … "), "{signature}");
+        assert!(
+            signature.ends_with("-> Result<Answer, Error>"),
+            "{signature}"
+        );
     }
 }
 

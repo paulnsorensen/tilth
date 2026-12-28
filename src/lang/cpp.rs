@@ -20,6 +20,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::spec::default_attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::Cpp),
+        outline_body_kinds: &["field_initializer_list"],
         import_line: crate::lang::c::import_line,
         import_external: crate::lang::c::import_external,
         import_resolver: crate::lang::c::resolve_import,

@@ -2203,8 +2203,8 @@ mod tests {
         // reintroduced per-line hash (`1:abc|fn ...`) or a 0-indexed number
         // (`0:fn ...`) both fail this equality.
         assert!(
-            out.lines().any(|l| l == "1:fn signature_target() {"),
-            "expected exact numbered signature line `1:fn signature_target() {{`, got: {out}"
+            out.lines().any(|l| l == "1:fn signature_target()"),
+            "expected exact numbered signature line `1:fn signature_target()`, got: {out}"
         );
         assert!(
             !out.contains("body_marker"),
@@ -2230,8 +2230,8 @@ mod tests {
         );
         // Exact-match locks the `N:content` format (no per-line hash, 1-indexed).
         assert!(
-            out.lines().any(|l| l == "1:fn large_signature_target() {"),
-            "expected exact numbered signature line `1:fn large_signature_target() {{`, got: {out}"
+            out.lines().any(|l| l == "1:fn large_signature_target()"),
+            "expected exact numbered signature line `1:fn large_signature_target()`, got: {out}"
         );
         assert!(
             !out.contains("body_marker"),

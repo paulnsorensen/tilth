@@ -1564,30 +1564,27 @@ fn read_signature_file(
         let body = crate::read::read_file(path, None, false, cache, false)?;
         return Ok((body, line_count));
     };
-    let entries = cache.parse_source(path, &content).map_or_else(
-        || crate::lang::outline::get_outline_entries(&content, lang),
-        |parsed| parsed.outline_entries(),
+    let parsed = cache.parse_source(path, &content);
+    let entries = crate::lang::outline::signature_entries(
+        &content,
+        lang,
+        parsed.as_ref().map(|parsed| parsed.tree()),
     );
-    let lines: Vec<&str> = content.lines().collect();
     let mut body = String::new();
-    render_signature_entries(&entries, &lines, &mut body);
+    render_signature_entries(&entries, &mut body);
     if body.is_empty() {
         body = crate::edit::tag::render_numbered_slice(&content, 1);
     }
     Ok((format!("{header}\n\n{}", body.trim_end()), line_count))
 }
 
-fn render_signature_entries(
-    entries: &[crate::types::OutlineEntry],
-    lines: &[&str],
-    out: &mut String,
-) {
+// These are declaration summaries, not verbatim source or edit evidence.
+fn render_signature_entries(entries: &[crate::types::OutlineEntry], out: &mut String) {
     for entry in entries {
-        let idx = entry.start_line.saturating_sub(1) as usize;
-        if let Some(line) = lines.get(idx) {
-            let _ = writeln!(out, "{}:{line}", entry.start_line);
+        if let Some(signature) = entry.signature.as_ref().filter(|header| !header.is_empty()) {
+            let _ = writeln!(out, "{}:{signature}", entry.start_line);
         }
-        render_signature_entries(&entry.children, lines, out);
+        render_signature_entries(&entry.children, out);
     }
 }
 
