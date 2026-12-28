@@ -632,6 +632,13 @@ func run(fns []func()) {
     pkg.Fzz[int](1)
     fns[0]()
     handler := held[int]
+    fzz[**int]()
+    fzz[*pkg.T]()
+    fns[*new(int)]()
+    fns[**new(*int)]()
+    fzz[*/* pointer */(int)]()
+    fns[*(new(int))]()
+    fns[*slots[0]]()
 }";
         assert_call_forms(
             "calls.go",
@@ -647,6 +654,12 @@ func run(fns []func()) {
                 (10, "Fzz"),
                 (11, "Fzz"),
                 (12, "Fzz"),
+                (15, "fzz"),
+                (16, "fzz"),
+                (17, "new"),
+                (18, "new"),
+                (19, "fzz"),
+                (20, "new"),
             ],
         );
     }
