@@ -6,6 +6,10 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (field_identifier) @callee))\n",
     "(call_expression function: (scoped_identifier name: (identifier) @callee))\n",
+    // A turbofish wraps the function, method, or path in a generic_function.
+    "(call_expression function: (generic_function function: (identifier) @callee))\n",
+    "(call_expression function: (generic_function function: (field_expression field: (field_identifier) @callee)))\n",
+    "(call_expression function: (generic_function function: (scoped_identifier name: (identifier) @callee)))\n",
     "(macro_invocation macro: (identifier) @callee)\n",
 );
 

@@ -532,6 +532,192 @@ fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path
 mod tests {
     use super::*;
 
+    // Use the real file walk and parser, and check both directions of search.
+    fn assert_call_forms(file: &str, source: &str, expected: &[(u32, &str)]) {
+        let scope = tempfile::tempdir().unwrap();
+        let path = scope.path().join(file);
+        std::fs::write(&path, source).unwrap();
+        let FileType::Code(lang) = detect_file_type(&path) else {
+            panic!("expected a code file: {file}");
+        };
+        let targets = expected
+            .iter()
+            .map(|&(_, name)| name)
+            .chain(["held", "Held", "fns"])
+            .map(str::to_owned)
+            .collect();
+        let (callers, unreadable) = find_callers_batch_cached(
+            &targets,
+            scope.path(),
+            &crate::index::bloom::BloomFilterCache::new(),
+            None,
+            BATCH_EARLY_QUIT,
+            &crate::cache::OutlineCache::new(),
+        )
+        .unwrap();
+
+        assert_eq!(unreadable, 0);
+        let mut sites: Vec<_> = callers
+            .iter()
+            .map(|(name, caller)| (caller.line, name.as_str()))
+            .collect();
+        sites.sort_unstable();
+        let grammar = outline_language(lang).unwrap();
+        let tree = crate::lang::treesitter::parse_source(source, &grammar).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "{file}: invalid fixture syntax"
+        );
+        let mut callees = Vec::new();
+        for line in 1..=source.lines().count() as u32 {
+            let names = crate::search::callees::extract_callee_names_from_tree(
+                source,
+                lang,
+                &tree,
+                Some((line, line)),
+            );
+            callees.extend(names.into_iter().map(|name| (line, name)));
+        }
+        let callees: Vec<_> = callees
+            .iter()
+            .map(|(line, name)| (*line, name.as_str()))
+            .collect();
+        assert_eq!(
+            (sites.as_slice(), callees.as_slice()),
+            (expected, expected),
+            "{file}: (caller sites, callee sites)"
+        );
+    }
+
+    #[test]
+    fn generic_call_forms_rust() {
+        let source = "fn run(book: Book) {
+    fzz::<u8>();
+    fzz::<()>();
+    book.gzz::<u8>();
+    Book::make::<u8>();
+    crate::fzz::<u8>();
+    book.gzz();
+    Book::make();
+    let handler = held::<u8>;
+}";
+        assert_call_forms(
+            "calls.rs",
+            source,
+            &[
+                (2, "fzz"),
+                (3, "fzz"),
+                (4, "gzz"),
+                (5, "make"),
+                (6, "fzz"),
+                (7, "gzz"),
+                (8, "make"),
+            ],
+        );
+    }
+
+    #[test]
+    fn generic_call_forms_go() {
+        let source = "package sample
+func run(fns []func()) {
+    fzz(1)
+    fzz[int]()
+    fzz[int](1)
+    fzz[int](1, 2)
+    fzz[*int]()
+    fzz[pkg.T]()
+    fzz[[]int]()
+    pkg.Fzz(1)
+    pkg.Fzz[int]()
+    pkg.Fzz[int](1)
+    fns[0]()
+    handler := held[int]
+    fzz[**int]()
+    fzz[*pkg.T]()
+    fns[*new(int)]()
+    fns[**new(*int)]()
+    fzz[*/* pointer */(int)]()
+    fns[*(new(int))]()
+    fns[*slots[0]]()
+}";
+        assert_call_forms(
+            "calls.go",
+            source,
+            &[
+                (3, "fzz"),
+                (4, "fzz"),
+                (5, "fzz"),
+                (6, "fzz"),
+                (7, "fzz"),
+                (8, "fzz"),
+                (9, "fzz"),
+                (10, "Fzz"),
+                (11, "Fzz"),
+                (12, "Fzz"),
+                (15, "fzz"),
+                (16, "fzz"),
+                (17, "new"),
+                (18, "new"),
+                (19, "fzz"),
+                (20, "new"),
+            ],
+        );
+    }
+
+    #[test]
+    fn generic_call_forms_scala() {
+        let source = "object Books {
+  def run(book: Book): Unit = {
+    fzz()
+    fzz[Int]()
+    book.gzz[Int]()
+    Books.fzz[Int, String]()
+    book.gzz()
+    val handler = held[Int]
+  }
+}";
+        assert_call_forms(
+            "calls.scala",
+            source,
+            &[(3, "fzz"), (4, "fzz"), (5, "gzz"), (6, "fzz"), (7, "gzz")],
+        );
+    }
+
+    #[test]
+    fn generic_call_forms_csharp() {
+        let source = "class Book {
+    void Run(Book book) {
+        Fzz<int>();
+        book.Fzz<int>();
+        book?.Gzz();
+        book?.Fzz<int>();
+        book?.Next?.Gzz();
+        book?.Next.Gzz();
+        book.Gzz();
+        Gzz();
+        Book.Make<int>();
+        Book.Make();
+        System.Action handler = Held;
+    }
+}";
+        assert_call_forms(
+            "Calls.cs",
+            source,
+            &[
+                (3, "Fzz"),
+                (4, "Fzz"),
+                (5, "Gzz"),
+                (6, "Fzz"),
+                (7, "Gzz"),
+                (8, "Gzz"),
+                (9, "Gzz"),
+                (10, "Gzz"),
+                (11, "Make"),
+                (12, "Make"),
+            ],
+        );
+    }
+
     #[test]
     fn caller_matches_reuse_original_parsed_document() {
         let source = "fn callee() {}\n\nfn caller() {\n    callee();\n    callee();\n}\n";

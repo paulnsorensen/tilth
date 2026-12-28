@@ -5,6 +5,9 @@ use crate::lang::spec::{LangSpec, StripFamily, DEFAULT_DEFS};
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (identifier) @callee))\n",
+    // Type arguments wrap the bare or qualified callee in a generic_function.
+    "(call_expression function: (generic_function function: (identifier) @callee))\n",
+    "(call_expression function: (generic_function function: (field_expression field: (identifier) @callee)))\n",
     "(infix_expression operator: (identifier) @callee)\n",
 );
 

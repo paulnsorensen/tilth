@@ -3,8 +3,12 @@
 use crate::lang::spec::{LangSpec, StripFamily, DEFAULT_DEFS};
 
 const CALLEE_QUERY: &str = concat!(
-    "(invocation_expression function: (identifier) @callee)\n",
-    "(invocation_expression function: (member_access_expression name: (identifier) @callee))\n",
+    "(invocation_expression function: [(identifier) @callee (generic_name (identifier) @callee)])\n",
+    "(invocation_expression function: (member_access_expression\n",
+    "    name: [(identifier) @callee (generic_name (identifier) @callee)]))\n",
+    // In book?.F(), the name is in a member binding, not a member access.
+    "(invocation_expression function: (conditional_access_expression (member_binding_expression\n",
+    "    name: [(identifier) @callee (generic_name (identifier) @callee)])))\n",
 );
 
 // tree-sitter-c-sharp 0.23 parses `this` as an anonymous token.

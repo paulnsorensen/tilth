@@ -5,6 +5,18 @@ use crate::lang::spec::{LangSpec, StripFamily, DEFAULT_DEFS};
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (selector_expression field: (field_identifier) @callee))\n",
+    // The grammar reads f[T]() and f[*T]() as indexing, and f[T](x) as
+    // a conversion. A lone name can be a type or an index. For dereferences,
+    // accept only a name wrapped in stars and parentheses, ignoring comments.
+    // Other pointer types sit beside the function and already match above.
+    "(call_expression function: (index_expression\n",
+    "    operand: [(identifier) @callee (selector_expression field: (field_identifier) @callee)]\n",
+    "    index: [(identifier) ((unary_expression operator: \"*\") @pointer\n",
+    r#"        (#match? @pointer "^(?:[\\s*(]|/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/|//[^\\n]*\\n)*"#,
+    r#"[\\p{L}_][\\p{L}\\p{Nd}_]*(?:[\\s)]|/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/|//[^\\n]*\\n)*$"))]))"#,
+    "\n",
+    "(type_conversion_expression type: (generic_type\n",
+    "    type: [(type_identifier) @callee (qualified_type name: (type_identifier) @callee)]))\n",
 );
 
 const SIBLING_QUERY: &str =
