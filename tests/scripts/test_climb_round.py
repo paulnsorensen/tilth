@@ -96,7 +96,9 @@ class FakeEngine:
 class FakeGh:
     def __init__(self, open_prs=()):
         self.calls = []
-        self.open_prs = [{"isCrossRepository": False, "changedFiles": len(pr["files"]), **pr} for pr in open_prs]
+        self.open_prs = [
+            {"title": "", "isCrossRepository": False, "changedFiles": len(pr["files"]), **pr} for pr in open_prs
+        ]
         self.merge = None
         self.reverts = []
         self.create_error = None
@@ -511,11 +513,16 @@ class RoundTest(unittest.TestCase):
         missing = self.run_round(agent=agent)
         self.assertEqual(missing["outcome"], "no-candidate")
         self.assertIn("replay", missing["reason"])
-        self.assertEqual(agent.prompts, [], "a round without replay inputs must not spend an editor run")
         self.assertFalse(self.gh.created())
 
         rows = self.tmp / "rows.jsonl"
         rows.write_text('{"trajectory_path": "a.jsonl"}\n\n{"trajectory_path": "/b.jsonl"}\n{"task": "local"}\n')
+        usable = {"replay_rows": rows, "replay_task": "local", "replay_base": self.findings, "build": self.fail}
+        absent = self.tmp / "absent"
+        for broken in ({"replay_rows": absent}, {"replay_base": absent}, {"replay_task": "--limit"}):
+            with self.subTest(broken=broken):
+                self.assertEqual(self.run_round(agent=agent, **{**usable, **broken})["outcome"], "no-candidate")
+        self.assertEqual(agent.prompts, [], "a round without replay inputs must not spend an editor run")
 
         def build(path):
             # The npm launcher must still find its binary beside its original script.
@@ -601,6 +608,8 @@ class RoundTest(unittest.TestCase):
         self.assertIn("finding-text", report["reason"])
         self.assertNotIn("stale", report["reason"])
         self.assertNotIn("harness-climb/", self.remote_branches())
+        report = self.run_round(agent=FakeAgent({"prompts/tools/write.md": "agents_resend_the_stale_tag_after"}))
+        self.assertIn("finding-text", report["reason"], "a snake_case name can also hold finding text")
 
     def test_finding_that_quotes_existing_text_does_not_block(self):
         existing = "Resend the new tag after each refused write."
@@ -615,6 +624,33 @@ class RoundTest(unittest.TestCase):
         report = self.run_round(agent=FakeAgent({"src/edit/tests.rs": "// a test\n"}))
         self.assertEqual((report["end_step"], report["outcome"]), ("critic", "critic-failed"))
         self.assertIn("no-component-change", report["reason"])
+
+    def test_inline_tests_are_not_a_component_change(self):
+        module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n"
+        name = "src/edit/apply.rs"
+        (self.repo / name).write_text("fn apply() {}\n" + module)
+        git(self.repo, "add", name)
+        for text, expected in (
+            ("fn apply() {}\n" + module.replace("fn t() {}", "fn t() {}\n    fn u() {}"), False),
+            ("fn apply() {}\n", False),
+            ("fn apply() { return; }\n" + module, True),
+        ):
+            with self.subTest(text=text):
+                git(self.repo, "commit", "--allow-empty", "-qm", "base")
+                (self.repo / name).write_text(text)
+                git(self.repo, "add", name)
+                self.assertIs(climb_round._changes_component(self.repo, [name], "tilth-write"), expected)
+                git(self.repo, "reset", "-q", "--hard")
+
+    def test_open_revert_proposal_blocks_its_component(self):
+        files = [{"path": "prompts/tools/write.md"}]
+        for proposal in (
+            {"headRefName": "revert-7-harness-climb/tilth/r2"},
+            {"headRefName": "by-hand", "title": "revert: harness-climb tilth r2"},
+        ):
+            with self.subTest(proposal=proposal):
+                report = self.run_round(gh=FakeGh(open_prs=[{**proposal, "files": files}]))
+                self.assertEqual((report["end_step"], report["outcome"]), ("choose", "no-candidate"))
 
     def test_edit_of_a_file_in_an_open_climb_pr_blocks_the_round(self):
         gh = FakeGh(open_prs=[{"headRefName": "harness-climb/tilth/r3", "files": [{"path": "src/mcp/mod.rs"}]}])

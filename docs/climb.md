@@ -92,9 +92,9 @@ The weekly tool sentinel writes a private T3 report. Its brief does not expose a
 
 The driver skips a finding when any of these is true:
 
-- An open `harness-climb/tilth/` pull request of this repository changes the finding's component or paths. Two rounds of one component confound each other's field gate. Pull requests from forks do not count.
+- An open pull request of a round in this repository changes the finding's component or paths. A revert proposal also counts. Two rounds of one component confound each other's field gate. Pull requests from forks do not count.
 - The component has a merged round that waits for its field gate.
-- The component needs [replay](#replay) and an input is missing.
+- The component needs [replay](#replay) and an input is missing or is not a file.
 - The tool has no recorded error in the count window.
 
 ### Session counts
@@ -183,7 +183,7 @@ The last stdout line is one JSON object with sorted keys. Progress goes to stder
 | `warnings` | the critic warnings and the Codex count warning, which the pull request also shows |
 | `dry_run` | `true` for a dry run |
 
-Exit code 0 means that the round ended at a planned step, including every stop without a pull request. Exit code 2 means `outcome` is `error`.
+Exit code 0 means that the round ended at a planned step, including every stop without a pull request. Exit code 2 means `outcome` is `error`. SIGTERM and SIGHUP stop the editor or the lab, remove the worktree, and exit with 143 or 129 without a report line.
 
 ## Call it from a routine
 

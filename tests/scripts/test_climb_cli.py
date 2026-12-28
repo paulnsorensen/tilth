@@ -1,6 +1,7 @@
 """The real dependencies of a round: the editor process and the repository that `gh` uses."""
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,26 @@ class DepsTest(unittest.TestCase):
             self.deps("--agent-cmd", str(editor)).agent("prompt", self.tmp)
         time.sleep(1.2)
         self.assertFalse(marker.exists(), "a child of the editor outlived the round")
+
+    def test_signal_stops_the_child_of_the_round(self):
+        started, marker = self.tmp / "started", self.tmp / "late"
+        child = script(self.tmp / "child", f"#!/bin/sh\ntouch {started}\nsleep 1\ntouch {marker}\n")
+        driver = script(
+            self.tmp / "driver.py",
+            f"import sys\nsys.path.insert(0, {str(Path(cli.__file__).parent)!r})\nimport climb_round as cli\n"
+            f"cli.execute = lambda args: cli.engine_mod.run_group([{str(child)!r}], timeout=30)\ncli.main([])\n",
+        )
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number=number):
+                started.unlink(missing_ok=True)
+                proc = subprocess.Popen([sys.executable, str(driver)])
+                while not started.exists():
+                    self.assertIsNone(proc.poll())
+                    time.sleep(0.02)
+                proc.send_signal(number)
+                self.assertEqual(proc.wait(timeout=10), 128 + number)
+                time.sleep(1.2)
+                self.assertFalse(marker.exists(), "the child outlived the round")
 
     def test_editor_reads_the_prompt_and_returns_its_exit_code(self):
         editor = script(self.tmp / "editor", "#!/bin/sh\ncat > prompt.txt\nexit 3\n")

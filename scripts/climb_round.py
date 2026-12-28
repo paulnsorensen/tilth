@@ -144,8 +144,9 @@ def execute(args: argparse.Namespace) -> dict:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    # The children have their own process groups, so an unhandled SIGTERM would leave them running.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    # The children have their own process groups, so an unhandled signal would leave them running.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda caught, _: sys.exit(128 + caught))
     try:
         data = execute(args)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

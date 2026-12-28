@@ -43,7 +43,10 @@ THREAD = "tilth"
 BRANCH_PREFIX = f"harness-climb/{THREAD}/"
 REMOTE, MAIN = "origin", "main"
 PROMPT = Path(__file__).resolve().parent / "edit_prompt.md"
-_TASK = re.compile(r"^[A-Za-z0-9_.-]+$")
+# GitHub names the branch of a revert proposal `revert-<number>-<branch>`.
+_ROUND_BRANCH = re.compile(rf"(revert-\d+-)?{re.escape(BRANCH_PREFIX)}")
+REVERT_TITLE = f"revert: harness-climb {THREAD} r"
+_TASK = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _PROMPT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 PRIVATE_RUN = 6  # words of a finding's title or summary that a change may not repeat
 
@@ -269,7 +272,7 @@ def _revert_pr(run: Run, pr: str, merge: str) -> None:
     if run.opts.dry_run:
         run.log(f"dry run: would open a revert PR for {pr}")
         return
-    title = f"revert: harness-climb {THREAD} r{run.round}"
+    title = f"{REVERT_TITLE}{run.round}"
     # An earlier round can fail between the proposal and its ledger row. Adopt that proposal.
     search = f'"harness-climb {THREAD} r{run.round}" in:title'
     found = run.deps.gh(["pr", "list", "--state", "all", "--search", search, "--json", "title,url,isCrossRepository"])
@@ -314,15 +317,16 @@ def _comparison(run: Run) -> None:
 
 
 def _open_pr_files(run: Run) -> set[str]:
-    """The files that open `harness-climb/tilth/` PRs of this repository change."""
-    fields = "headRefName,isCrossRepository,files,changedFiles"
+    """The files that open climb PRs of this repository change, revert proposals included."""
+    fields = "title,headRefName,isCrossRepository,files,changedFiles"
     prs = json.loads(run.deps.gh(["pr", "list", "--state", "open", "--limit", "200", "--json", fields]))
     if len(prs) >= 200:
         raise End(run.step, "error", "open PR list may be incomplete")
     busy = set()
     for pr in prs:
-        # Anyone can open a fork PR with this branch name.
-        if pr["headRefName"].startswith(BRANCH_PREFIX) and not pr["isCrossRepository"]:
+        # Anyone can open a fork PR with this branch name or title.
+        climb = _ROUND_BRANCH.match(pr["headRefName"]) or pr["title"].startswith(REVERT_TITLE)
+        if climb and not pr["isCrossRepository"]:
             if len(pr["files"]) != pr["changedFiles"]:
                 raise End(run.step, "error", "open PR file list is incomplete")
             busy.update(entry["path"] for entry in pr["files"])
@@ -346,7 +350,9 @@ def _choose(run: Run, busy: set[str]) -> tuple[findings_mod.Finding, str, dict[s
             skipped.append(f"{finding.id}: {finding.component} has a merged unmeasured round")
             continue
         if finding.component in policy.REPLAY_COMPONENTS and not _can_replay(run):
-            skipped.append(f"{finding.id}: {finding.component} needs --replay-rows, --replay-task, and a base binary")
+            skipped.append(
+                f"{finding.id}: {finding.component} needs usable --replay-rows, --replay-task, and --replay-base"
+            )
             continue
         tool = finding.tool or policy.COMPONENT_TOOL.get(finding.component)
         if tool is None:
@@ -412,8 +418,14 @@ def _changed(path: Path) -> list[str]:
 
 
 def _word_runs(text: str) -> set[tuple[str, ...]]:
-    words = re.findall(r"\w+", text.lower())
+    words = re.findall(r"[^\W_]+", text.lower())  # split a snake_case name into its words
     return {tuple(words[i : i + PRIVATE_RUN]) for i in range(len(words) - PRIVATE_RUN + 1)}
+
+
+def _versions(path: Path, name: str) -> tuple[str, str]:
+    """The base text and the staged text of a changed file. An absent file is empty."""
+    base = git(path, "show", f"HEAD:{name}") if git(path, "ls-tree", "HEAD", "--", name) else ""
+    return base, git(path, "show", f":{name}") if git(path, "ls-files", "--", name) else ""
 
 
 def _finding_text(path: Path, changed: list[str], finding: findings_mod.Finding) -> list[dict[str, str]]:
@@ -421,12 +433,25 @@ def _finding_text(path: Path, changed: list[str], finding: findings_mod.Finding)
     private = _word_runs(finding.title) | _word_runs(finding.summary)
     violations = []
     for name in changed:
-        if not git(path, "ls-files", "--", name):
-            continue  # deleted
-        known = git(path, "show", f"HEAD:{name}") if git(path, "ls-tree", "HEAD", "--", name) else ""
-        if private & _word_runs(git(path, "show", f":{name}")) - _word_runs(known):
+        base, staged = _versions(path, name)
+        if private & _word_runs(staged) - _word_runs(base):
             violations.append({"check": "leakage", "category": "finding-text", "path": name})
     return violations
+
+
+def _without_tests(name: str, text: str) -> list[str]:
+    lines = text.splitlines()
+    span = policy.test_module_span(text) if name.endswith(".rs") else None
+    return [line for line in lines[: span[0] - 1] + lines[span[1] :] if line != "#[cfg(test)]"] if span else lines
+
+
+def _changes_component(path: Path, changed: list[str], component: str) -> bool:
+    """True when the change reaches the deployed binary, not only the tests."""
+    for name in changed:
+        base, staged = _versions(path, name)
+        if policy.classify(name) == component and _without_tests(name, base) != _without_tests(name, staged):
+            return True
+    return False
 
 
 def _describe(violations: list[dict[str, Any]]) -> str:
@@ -440,7 +465,9 @@ def _replay_base(opts: Options) -> Path | None:
 
 
 def _can_replay(run: Run) -> bool:
-    return bool(run.opts.replay_rows and run.opts.replay_task and _replay_base(run.opts) and run.deps.build)
+    files = (run.opts.replay_rows, _replay_base(run.opts))
+    usable = all(file and file.is_file() for file in files) and _TASK.fullmatch(run.opts.replay_task or "")
+    return bool(usable and run.deps.build)
 
 
 def _stage_rows(source: Path, target: Path) -> None:
@@ -455,8 +482,6 @@ def _stage_rows(source: Path, target: Path) -> None:
 def _replay_cmd(run: Run, path: Path) -> str:
     """The lab replay command, with repository-relative paths only, for the gate file."""
     opts = run.opts
-    if not _TASK.fullmatch(opts.replay_task) or opts.replay_task.startswith("-"):
-        raise End("freeze", "error", "--replay-task must be a plain task name")
     # The retirement of evolve moves this CLI. Never select a test ending in _replay.py.
     scripts = git(path, "ls-files", "benchmark/replay.py", "benchmark/evolve/replay.py").splitlines()
     if len(scripts) != 1:
@@ -539,7 +564,7 @@ def _change(run: Run) -> None:
     violations = policy.check_paths(changed, finding.component)
     violations += [{"check": "scope", "category": "open-pr", "path": p} for p in changed if p in busy]
     violations += _finding_text(path, changed, finding)
-    if all(policy.classify(p) != finding.component for p in changed):
+    if not _changes_component(path, changed, finding.component):
         violations.append({"check": "scope", "category": "no-component-change"})
     if violations:
         raise End("critic", "critic-failed", _describe(violations))
