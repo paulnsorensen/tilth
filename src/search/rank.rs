@@ -19,13 +19,17 @@ const VENDOR_DIRS: &[&str] = &[
 ];
 
 /// Sort matches by score (highest first). Deterministic: same inputs, same order.
-/// When `context` is provided, matches near the context file are boosted.
+/// Path-based scores use the path below `scope`, without changing result paths.
+/// When `context` is in scope, nearby matches are boosted.
 pub fn sort(matches: &mut [Match], query: &str, scope: &Path, context: Option<&Path>) {
-    // Pre-compute context's package root once (same for entire batch)
-    let ctx_parent = context.and_then(|c| c.parent());
+    let ctx_parent = context
+        .and_then(Path::parent)
+        .and_then(|parent| parent.strip_prefix(scope).ok());
+    // An enclosing package outside the scope must not affect ranking.
     let ctx_pkg_root = context
+        .filter(|path| path.starts_with(scope))
         .and_then(crate::lang::package_root)
-        .map(std::path::Path::to_path_buf);
+        .filter(|root| root.starts_with(scope));
 
     // Cache package roots for match paths — avoids repeated stat walks
     let mut pkg_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
@@ -38,7 +42,7 @@ pub fn sort(matches: &mut [Match], query: &str, scope: &Path, context: Option<&P
             query,
             scope,
             ctx_parent,
-            ctx_pkg_root.as_ref(),
+            ctx_pkg_root,
             &mut pkg_cache,
             now,
         );
@@ -47,7 +51,7 @@ pub fn sort(matches: &mut [Match], query: &str, scope: &Path, context: Option<&P
             query,
             scope,
             ctx_parent,
-            ctx_pkg_root.as_ref(),
+            ctx_pkg_root,
             &mut pkg_cache,
             now,
         );
@@ -64,11 +68,17 @@ fn score(
     query: &str,
     scope: &Path,
     ctx_parent: Option<&Path>,
-    ctx_pkg_root: Option<&PathBuf>,
+    ctx_pkg_root: Option<&Path>,
     pkg_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
     now: SystemTime,
 ) -> i32 {
     let mut s = 0i32;
+    let scoped_path = m.path.strip_prefix(scope).ok();
+    // For a single-file scope or an out-of-scope match, keep the file name only.
+    let path = scoped_path
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| m.path.file_name().map(Path::new))
+        .unwrap_or_else(|| Path::new(""));
 
     if m.is_definition {
         s += i32::from(m.def_weight) * 10;
@@ -79,31 +89,36 @@ fn score(
     }
 
     s += query_intent_boost(m, query);
-    s += multi_word_boost(m, query);
-    s += scope_proximity(&m.path, scope) as i32;
+    s += multi_word_boost(path, &m.text, query);
+    s += scope_proximity(scoped_path.unwrap_or(path)) as i32;
     s += recency(m.mtime, now) as i32;
 
     if m.file_lines > 0 && m.file_lines < 200 {
         s += 50;
     }
 
-    // Context-aware boosts
     if ctx_parent.is_some() || ctx_pkg_root.is_some() {
-        s += context_proximity(&m.path, ctx_parent, ctx_pkg_root, pkg_cache);
+        s += context_proximity(
+            &m.path,
+            scoped_path.and_then(Path::parent),
+            ctx_parent,
+            ctx_pkg_root,
+            pkg_cache,
+        );
     }
 
-    s += basename_boost(&m.path, query);
+    s += basename_boost(path, query);
     s += exported_api_boost(m);
-    s -= non_code_penalty(&m.path);
+    s -= non_code_penalty(path);
     s -= incidental_text_penalty(m, query);
 
-    if is_test_file(&m.path) && !looks_like_test_query(query) {
+    if is_test_file(path) && !looks_like_test_query(query) {
         s -= 120;
     }
-    s -= fixture_penalty(m);
+    s -= fixture_penalty(path);
 
     // Vendor penalty (always active)
-    if is_vendor_path(&m.path) {
+    if is_vendor_path(path) {
         s -= 200;
     }
 
@@ -153,26 +168,28 @@ fn basename_boost(path: &Path, query: &str) -> i32 {
 }
 
 /// 0-200, closer to scope root = higher.
-fn scope_proximity(path: &Path, scope: &Path) -> u32 {
-    let rel = path.strip_prefix(scope).unwrap_or(path);
-    let depth = rel.components().count();
+fn scope_proximity(path: &Path) -> u32 {
+    let depth = path.components().count();
     200u32.saturating_sub(depth as u32 * 20)
 }
 
 /// Context-aware proximity boost with cached package roots.
 fn context_proximity(
     match_path: &Path,
+    scoped_parent: Option<&Path>,
     ctx_parent: Option<&Path>,
-    ctx_pkg_root: Option<&PathBuf>,
+    ctx_pkg_root: Option<&Path>,
     pkg_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
 ) -> i32 {
+    let Some(scoped_parent) = scoped_parent else {
+        return 0;
+    };
     let mut score = 0;
 
-    // Same directory as context file
     if let Some(cp) = ctx_parent {
-        if match_path.parent() == Some(cp) {
+        if scoped_parent == cp {
             score += 100;
-        } else if shared_prefix_depth(cp, match_path.parent().unwrap_or(match_path)) >= 2 {
+        } else if shared_prefix_depth(cp, scoped_parent) >= 2 {
             score += 40;
         }
     }
@@ -279,10 +296,10 @@ fn exported_api_boost(m: &Match) -> i32 {
 
 /// Penalize matches in test fixtures, mocks, stubs, etc. Returns 90 for a path
 /// with a fixture component, else 0.
-fn fixture_penalty(m: &Match) -> i32 {
+fn fixture_penalty(path: &Path) -> i32 {
     // Anchor path matching to a PATH COMPONENT to avoid false positives like
     // `examples_parser.rs` being penalized because "examples" is a substring.
-    let has_fixture_component = m.path.components().any(|c| {
+    let has_fixture_component = path.components().any(|c| {
         c.as_os_str().to_str().is_some_and(|s| {
             let s = s.to_ascii_lowercase();
             matches!(
@@ -355,7 +372,7 @@ fn incidental_text_penalty(m: &Match, query: &str) -> i32 {
     0
 }
 
-fn multi_word_boost(m: &Match, query: &str) -> i32 {
+fn multi_word_boost(path: &Path, text: &str, query: &str) -> i32 {
     if !query.contains(' ') {
         return 0;
     }
@@ -369,8 +386,8 @@ fn multi_word_boost(m: &Match, query: &str) -> i32 {
         return 0;
     }
 
-    let path_lower = m.path.to_string_lossy().to_ascii_lowercase();
-    let text_lower = m.text.to_ascii_lowercase();
+    let path_lower = path.to_string_lossy().to_ascii_lowercase();
+    let text_lower = text.to_ascii_lowercase();
     let haystack = format!("{path_lower} {text_lower}");
 
     // Whole-word matching: split haystack on non-alphanumeric boundaries so
@@ -469,7 +486,8 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 mod tests {
     use super::sort;
     use crate::types::Match;
-    use std::path::PathBuf;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
     fn make_match(path: &str, text: &str, is_definition: bool, def_name: Option<&str>) -> Match {
@@ -655,6 +673,166 @@ mod tests {
         );
     }
 
+    fn write_file(scope: &Path, relative: &str, contents: &str) {
+        let path = scope.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn search_paths(scope: &Path, context: Option<&Path>) -> Vec<PathBuf> {
+        let (result, _) =
+            crate::search::content::search("rank_marker", scope, false, context, None, false)
+                .unwrap();
+        result.matches.into_iter().map(|hit| hit.path).collect()
+    }
+
+    #[test]
+    fn real_search_prefers_source_to_fixtures_in_any_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = ["src/a.rs", "fixtures/a.rs"];
+        for scope in [
+            tmp.path().join("work/project"),
+            tmp.path().join("work/fixtures/project"),
+            tmp.path().join("work/examples/fixtures"),
+        ] {
+            for file in files {
+                write_file(&scope, file, "fn rank_marker() {}\n");
+            }
+            assert_eq!(
+                search_paths(&scope, None),
+                files.map(|file| scope.join(file))
+            );
+        }
+    }
+
+    #[test]
+    fn real_search_context_prefers_the_shared_subtree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = ["lib/pay/a.rs", "src/auth/deep/b.rs"];
+        for scope in [
+            tmp.path().join("work/project"),
+            tmp.path().join("work/fixtures/project"),
+        ] {
+            for file in files {
+                write_file(&scope, file, "fn rank_marker() {}\n");
+            }
+            let context = "src/auth/controller.rs";
+            write_file(&scope, context, "fn controller() {}\n");
+            let [unrelated, nearby] = files.map(|file| scope.join(file));
+            assert_eq!(
+                search_paths(&scope, None),
+                [unrelated.clone(), nearby.clone()]
+            );
+            assert_eq!(
+                search_paths(&scope, Some(&scope.join(context))),
+                [nearby, unrelated],
+            );
+        }
+    }
+
+    #[test]
+    fn real_search_context_uses_only_packages_in_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = tmp.path().join("fixtures");
+        write_file(tmp.path(), "Cargo.toml", "[workspace]\n");
+        write_file(&scope, "a/Cargo.toml", "[workspace]\n");
+        write_file(&scope, "a/a.rs", "fn rank_marker() {}\n");
+        write_file(&scope, "z/deep/b.rs", "fn rank_marker() {}\n");
+        write_file(&scope, "z/controller.rs", "fn controller() {}\n");
+        let context = scope.join("z/controller.rs");
+        let shallow = scope.join("a/a.rs");
+        let same_package = scope.join("z/deep/b.rs");
+
+        assert_eq!(
+            search_paths(&scope, Some(&context)),
+            [shallow.clone(), same_package.clone()],
+        );
+
+        write_file(&scope, "Cargo.toml", "[workspace]\n");
+        assert_eq!(
+            search_paths(&scope, Some(&context)),
+            [same_package, shallow]
+        );
+    }
+
+    #[test]
+    fn scores_ignore_folder_names_above_and_at_scope() {
+        let cases = [
+            (
+                "a.rs",
+                "go",
+                &[
+                    "mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes",
+                    "example", "examples",
+                ][..],
+            ),
+            ("a.rs", "go", &["docs", "doc", "generated"][..]),
+            (
+                "a.md",
+                "go",
+                &["sample", "samples", "template", "templates"][..],
+            ),
+            ("a.rs", "go", super::VENDOR_DIRS),
+            (
+                "a.rs",
+                "go",
+                &["__tests__", "folder.test.name", "folder.spec.name"][..],
+            ),
+            ("a.rs", "go", &["go"][..]),
+            ("a.rs", "go there", &["go", "there"][..]),
+        ];
+        let mut changed = Vec::new();
+        for (file, query, folders) in cases {
+            let expected = score_in(Path::new("/work/project"), file, query);
+            for folder in folders {
+                for scope in [format!("/work/{folder}"), format!("/work/{folder}/project")] {
+                    let actual = score_in(Path::new(&scope), file, query);
+                    if actual != expected {
+                        changed.push((scope, file, query, actual - expected));
+                    }
+                }
+            }
+        }
+        assert!(changed.is_empty(), "changes to score: {changed:?}");
+    }
+
+    #[test]
+    fn scores_keep_folder_rules_below_the_chosen_scope() {
+        let scope = Path::new("/work/project");
+        for (query, file, neutral, expected) in [
+            ("go", "fixtures/a.rs", "lib/a.rs", -90),
+            ("go", "docs/a.rs", "lib/a.rs", -250),
+            ("go", "vendor/a.rs", "lib/a.rs", -200),
+            ("go", "__tests__/a.rs", "lib/a.rs", -120),
+            ("go", "go/a.rs", "lib/a.rs", 200),
+            ("go there", "go/there/a.rs", "src/lib/a.rs", 300),
+        ] {
+            assert_eq!(
+                score_in(scope, file, query) - score_in(scope, neutral, query),
+                expected,
+                "{file} for {query}",
+            );
+        }
+
+        assert_eq!(
+            score_in(&scope.join("fixtures"), "a.rs", "go"),
+            score_in(&scope.join("src"), "a.rs", "go"),
+        );
+        let single_file = scope.join("go.rs");
+        assert_eq!(
+            score_in(&single_file, "", "go") - score_in(&single_file, "", "other"),
+            500,
+        );
+    }
+
+    fn score_in(scope: &Path, file: &str, query: &str) -> i32 {
+        let path = scope.join(file);
+        let mut hit = make_match(path.to_str().unwrap(), "run()", false, None);
+        let now = SystemTime::UNIX_EPOCH;
+        hit.mtime = now;
+        super::score(&hit, query, scope, None, None, &mut HashMap::new(), now)
+    }
+
     // --- Unit tests for individual penalty/boost functions ---
 
     #[test]
@@ -715,13 +893,7 @@ mod tests {
     fn fixture_penalty_flags_fixture_component() {
         // A path with one or more fixture components returns the flat 90 penalty
         // (there is no longer a 200 cap — the max contributor is a single 90).
-        let m = make_match(
-            "/repo/src/fixtures/mock_stub_fake.ts",
-            "example fixture mock stub fake",
-            false,
-            None,
-        );
-        let penalty = super::fixture_penalty(&m);
+        let penalty = super::fixture_penalty(Path::new("src/fixtures/mock_stub_fake.ts"));
         assert_eq!(
             penalty, 90,
             "a fixture-component path must return the flat 90 penalty, got {penalty}"
@@ -730,28 +902,23 @@ mod tests {
 
     #[test]
     fn fixture_penalty_zero_for_normal_code() {
-        let m = make_match(
-            "/repo/src/auth.ts",
-            "export function handleAuth() {",
-            true,
-            Some("handleAuth"),
-        );
-        assert_eq!(super::fixture_penalty(&m), 0);
+        assert_eq!(super::fixture_penalty(Path::new("src/auth.ts")), 0);
     }
 
     #[test]
     fn fixture_penalty_examples_component_penalized() {
         // `examples/` as a path COMPONENT should be penalized.
-        let m = make_match("/repo/examples/demo.rs", "fn main() {}", false, None);
-        assert!(super::fixture_penalty(&m) > 0);
+        assert!(super::fixture_penalty(Path::new("examples/demo.rs")) > 0);
     }
 
     #[test]
     fn fixture_penalty_examples_substring_not_penalized() {
         // `examples_parser.rs` contains "examples" as a substring but NOT as a
         // standalone path component — must NOT be penalized.
-        let m = make_match("/repo/src/examples_parser.rs", "fn parse() {}", false, None);
-        assert_eq!(super::fixture_penalty(&m), 0);
+        assert_eq!(
+            super::fixture_penalty(Path::new("src/examples_parser.rs")),
+            0
+        );
     }
 
     #[test]
@@ -858,8 +1025,7 @@ mod tests {
         let doc_path = PathBuf::from("/repo/docs/guide.md");
         assert!(super::non_code_penalty(&doc_path) >= 0);
 
-        let fixture = make_match("/repo/fixtures/mock.ts", "mock data", false, None);
-        assert!(super::fixture_penalty(&fixture) >= 0);
+        assert!(super::fixture_penalty(Path::new("fixtures/mock.ts")) >= 0);
 
         let comment = make_match("/repo/src/lib.rs", "// TODO fix auth", false, None);
         assert!(super::incidental_text_penalty(&comment, "auth") >= 0);
