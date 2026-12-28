@@ -23,7 +23,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: Some(SIBLING_QUERY),
     manifests: &["package.json"],
-    has_lifetimes: false,
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,
     definitions: DEFAULT_DEFS,
@@ -31,6 +30,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     canonical_anchor: crate::lang::javascript::canonical_anchor,
     attach_leading_adornment: crate::lang::javascript::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
+        names: crate::lang::spec::NameRule::DOLLAR,
         structural: Some(ast_grep_language::SupportLang::JavaScript),
         import_line,
         import_external,

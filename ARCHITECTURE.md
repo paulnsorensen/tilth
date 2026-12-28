@@ -614,12 +614,12 @@ telemetry.
 
 ### `BloomFilterCache` (`index/bloom.rs`)
 
-Per-file Bloom filters that answer "does file X contain symbol Y?" in
-constant time. Used by `callers.rs` and `callees.rs` to skip files
-that can't possibly contain a referenced identifier, before the
-expensive tree-sitter parse. Identifier extraction is a byte-level
-state machine — fast enough to run on every cache miss without needing
-a tree-sitter pass.
+Per-file Bloom filters answer "does file X contain symbol Y?" in constant
+time. Caller and callee searches skip files whose filters lack the name.
+The prefilter scans name-shaped runs, including in comments and strings,
+so a quote cannot hide a later call. It uses language-owned name rules
+but no syntax tree. Tree-sitter decides whether a candidate is a real
+call. Cache keys and file fingerprints do not depend on the name rules.
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses

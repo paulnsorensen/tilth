@@ -131,13 +131,52 @@ pub(crate) struct SamePackagePolicy {
     pub max_files: usize,
     pub max_file_size: u64,
 }
+/// Extra characters in name-shaped runs for the Bloom prefilter.
+#[derive(Clone, Copy)]
+pub(crate) struct NameRule {
+    letters: &'static [char],
+    marks: &'static [char],
+}
+
+impl NameRule {
+    pub(crate) const PLAIN: Self = Self {
+        letters: &[],
+        marks: &[],
+    };
+    pub(crate) const DOLLAR: Self = Self {
+        letters: &['$'],
+        ..Self::PLAIN
+    };
+    pub(crate) const DASH: Self = Self {
+        letters: &['-'],
+        ..Self::PLAIN
+    };
+    pub(crate) const SUFFIX_MARKS: Self = Self {
+        marks: &['?', '!'],
+        ..Self::PLAIN
+    };
+
+    #[inline]
+    pub(crate) fn starts(self, c: char) -> bool {
+        c == '_' || c.is_alphabetic() || self.letters.contains(&c)
+    }
+
+    #[inline]
+    pub(crate) fn continues(self, c: char) -> bool {
+        c == '_' || c.is_alphanumeric() || self.letters.contains(&c)
+    }
+
+    #[inline]
+    pub(crate) fn ends(self, c: char) -> bool {
+        self.marks.contains(&c)
+    }
+}
 #[derive(Clone, Copy)]
 pub(crate) struct LanguagePolicy {
     /// ast-grep language for structural search, reached via
     /// `spec(lang).policy.structural`; `None` disables it.
     pub structural: Option<ast_grep_language::SupportLang>,
-    pub triple_quoted_strings: bool,
-    pub hash_line_comments: bool,
+    pub names: NameRule,
     pub import_line: fn(&str) -> bool,
     pub import_external: fn(&str) -> bool,
     pub import_resolver: ImportResolver,
@@ -183,8 +222,7 @@ pub(crate) fn allow_callee(_name: &str) -> bool {
 }
 pub(crate) const DEFAULT_POLICY: LanguagePolicy = LanguagePolicy {
     structural: None,
-    triple_quoted_strings: false,
-    hash_line_comments: false,
+    names: NameRule::PLAIN,
     import_line: never_import,
     import_external: always_external,
     import_resolver: no_import_resolution,
@@ -219,8 +257,6 @@ pub(crate) struct LangSpec {
     pub sibling_query: Option<&'static str>,
     /// Manifest filenames used for dependency discovery.
     pub manifests: &'static [&'static str],
-    /// Whether this language's signatures use lifetime tick stripping.
-    pub has_lifetimes: bool,
     /// Comment/log stripping family.
     pub strip_family: Option<StripFamily>,
     pub extract_receiver: Option<ReceiverExtractor>,
@@ -408,17 +444,6 @@ mod tests {
             assert_eq!(
                 has_grammar, expected,
                 "{lang:?} grammar presence mismatch (Dockerfile/Make have no shipped grammar)"
-            );
-        }
-    }
-
-    #[test]
-    fn only_rust_has_lifetimes() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).has_lifetimes,
-                matches!(lang, Lang::Rust),
-                "{lang:?} lifetime flag mismatch — only Rust uses `'` for lifetime ticks"
             );
         }
     }

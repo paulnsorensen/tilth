@@ -19,9 +19,10 @@ The [semantic declaration spans ADR](adr/semantic-declaration-spans.md) covers c
 
 ## Shared consumers
 
-Shared consumers read LangSpec policy for lexer, imports, outline, search, and overview behavior.
-The lexer reads its capabilities when it constructs the identifier iterator.
-It does not resolve the registry for every scanned byte.[^4]
+Shared consumers read LangSpec policy for name scanning, imports, outline, search, and overview behavior.
+The Bloom prefilter reads its name rule once per file. The rule sets extra name characters and suffix marks.
+The prefilter includes name-shaped text in comments and strings so a misleading delimiter cannot hide a later call.
+Tree-sitter decides which candidates are calls. The prefilter's cache keys and fingerprints do not change.[^4]
 
 Scoped-import consumers use the existing `scoped_imports` capability.
 The scoped Python resolver remains specialized.
@@ -57,7 +58,7 @@ Policy changes do not authorize new parsers, languages, or filename aliases.
 [^1]: `src/types.rs:20-44`; `tests/bdd/features/languages.feature:1-69`.
 [^2]: `src/lang/spec.rs:122-260,388-412`; per-language SPEC records.
 [^3]: `src/lang/spec.rs:333-386`; `src/lang/cpp.rs:6-36`; `src/lang/go.rs:67-109`.
-[^4]: `src/index/bloom.rs:180-203` (`IdentifierIter::new` after the main cache-freshness merge).
+[^4]: `src/index/bloom.rs:128-187`; `src/lang/spec.rs:134-179`; the Rust raw string and Bash heredoc scenarios in `tests/bdd/features/upstream.feature`.
 [^5]: `src/read/imports.rs:23-68`; `src/read/imports/python_scope.rs:281-299`.
 [^6]: `src/lang/mod.rs:76-118`.
 [^7]: `src/lang/javascript.rs:35-42`; `src/search/mod.rs` source-priority and basename characterization tests.

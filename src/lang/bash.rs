@@ -12,7 +12,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: None,
     manifests: &[],
-    has_lifetimes: false,
     strip_family: Some(StripFamily::Bash),
     extract_receiver: None,
     definitions: DEFAULT_DEFS,
@@ -20,6 +19,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     canonical_anchor: crate::lang::spec::default_canonical_anchor,
     attach_leading_adornment: crate::lang::spec::default_attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
+        names: crate::lang::spec::NameRule::DASH,
         structural: Some(ast_grep_language::SupportLang::Bash),
         import_line,
         import_external,

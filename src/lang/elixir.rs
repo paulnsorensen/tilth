@@ -43,7 +43,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: None,
     manifests: &["mix.exs"],
-    has_lifetimes: false,
     strip_family: None,
     extract_receiver: None,
     definitions: DefinitionOps {
@@ -58,6 +57,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     canonical_anchor: crate::lang::spec::default_canonical_anchor,
     attach_leading_adornment: crate::lang::elixir::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
+        names: crate::lang::spec::NameRule::SUFFIX_MARKS,
         structural: Some(ast_grep_language::SupportLang::Elixir),
         import_line,
         import_source: Some(crate::lang::outline::elixir_import_source),

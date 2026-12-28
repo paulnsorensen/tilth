@@ -18,7 +18,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: Some(SIBLING_QUERY),
     manifests: &["go.mod"],
-    has_lifetimes: false,
     strip_family: Some(StripFamily::Go),
     extract_receiver: Some(extract_go_receiver_name),
     definitions: crate::lang::spec::DefinitionOps {

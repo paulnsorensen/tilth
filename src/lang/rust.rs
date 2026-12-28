@@ -1,4 +1,4 @@
-//! Rust language spec. Diverges on: lifetime ticks.
+//! Rust language spec.
 
 use crate::lang::spec::{LangSpec, StripFamily, DEFAULT_DEFS};
 
@@ -20,7 +20,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: Some(SIBLING_QUERY),
     manifests: &["Cargo.toml"],
-    has_lifetimes: true,
     strip_family: Some(StripFamily::Rust),
     extract_receiver: None,
     definitions: DEFAULT_DEFS,

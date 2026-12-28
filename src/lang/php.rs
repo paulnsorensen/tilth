@@ -19,7 +19,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: None,
     manifests: &["composer.json"],
-    has_lifetimes: false,
     strip_family: None,
     extract_receiver: None,
     definitions: DEFAULT_DEFS,

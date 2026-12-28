@@ -4,8 +4,8 @@
 //! in callee/caller resolution. A Bloom filter can definitively say "no"
 //! (symbol is NOT in this file) but may produce false positives.
 //!
-//! Identifier extraction uses a simple byte-level state machine -- no
-//! tree-sitter needed -- making it fast enough to run on every uncached file.
+//! Scan name-shaped runs even in comments and strings. Tree-sitter decides
+//! whether a matching file contains a real call.
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -16,6 +16,7 @@ use clru::CLruCache;
 use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
+use crate::lang::spec::{spec, NameRule};
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
@@ -139,250 +140,50 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
 }
 
 // ---------------------------------------------------------------------------
-// Identifier extraction (byte-level state machine)
+// Identifier extraction
 // ---------------------------------------------------------------------------
 
-/// Extract identifier tokens from source code using a simple byte-level
-/// state machine. Skips string literals and block/line comments.
-///
-/// An identifier is `[a-zA-Z_][a-zA-Z0-9_]*`.
-///
-/// This is intentionally approximate -- it does not understand all language
-/// syntaxes perfectly, but is fast and good enough for Bloom filter population.
-///
-/// `lang` selects language-owned lexer capabilities. Without the lifetime
-/// capability, a `'` opens a single-quoted string.
+/// Scan the whole file without interpreting delimiters. Guessing where a
+/// literal or comment ends can hide a later call from the prefilter.
 fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item = &str> {
-    IdentifierIter::new(content, lang)
-}
-
-/// States for the identifier extraction state machine.
-#[derive(Clone, Copy)]
-enum ScanState {
-    /// Normal code scanning.
-    Code,
-    /// Inside a double-quoted string.
-    StringDouble,
-    /// Inside a Python triple-double-quoted string.
-    StringTripleDouble,
-    /// Inside a single-quoted string/char.
-    StringSingle,
-    /// Inside a Python triple-single-quoted string.
-    StringTripleSingle,
-    /// Inside a backtick string (JS template literals, Go raw strings).
-    StringBacktick,
-    /// Inside a line comment (`//`, or Python `#`).
-    LineComment,
-    /// Inside a block comment (/* ... */).
-    BlockComment,
+    IdentifierIter {
+        content,
+        rule: lang.map_or(NameRule::PLAIN, |lang| spec(lang).policy.names),
+        pos: 0,
+        pending: None,
+    }
 }
 
 struct IdentifierIter<'a> {
-    bytes: &'a [u8],
-    src: &'a str,
+    content: &'a str,
+    rule: NameRule,
     pos: usize,
-    state: ScanState,
-    triple_quoted_strings: bool,
-    hash_line_comments: bool,
-    has_lifetimes: bool,
-}
-
-impl<'a> IdentifierIter<'a> {
-    fn new(content: &'a str, lang: Option<Lang>) -> Self {
-        let policy = lang.map(crate::lang::spec::spec);
-        Self {
-            bytes: content.as_bytes(),
-            src: content,
-            pos: 0,
-            state: ScanState::Code,
-            triple_quoted_strings: policy.is_some_and(|spec| spec.policy.triple_quoted_strings),
-            hash_line_comments: policy.is_some_and(|spec| spec.policy.hash_line_comments),
-            has_lifetimes: lang.is_some_and(Lang::has_lifetimes),
-        }
-    }
+    pending: Option<&'a str>,
 }
 
 impl<'a> Iterator for IdentifierIter<'a> {
     type Item = &'a str;
 
-    fn next(&mut self) -> Option<&'a str> {
-        let bytes = self.bytes;
-        let len = bytes.len();
-
-        while self.pos < len {
-            let i = self.pos;
-            let b = bytes[i];
-
-            match self.state {
-                ScanState::Code => {
-                    // Check for start of string literals
-                    if b == b'"' {
-                        if self.triple_quoted_strings
-                            && bytes.get(i..i + 3) == Some(b"\"\"\"".as_slice())
-                        {
-                            self.state = ScanState::StringTripleDouble;
-                            self.pos += 3;
-                        } else {
-                            self.state = ScanState::StringDouble;
-                            self.pos += 1;
-                        }
-                        continue;
-                    }
-                    if b == b'\'' {
-                        if self.triple_quoted_strings
-                            && bytes.get(i..i + 3) == Some(b"'''".as_slice())
-                        {
-                            self.state = ScanState::StringTripleSingle;
-                            self.pos += 3;
-                            continue;
-                        }
-                        // Distinguish a Rust lifetime (`'a`, `'static`) from a char
-                        // literal (`'a'`, `'\n'`). A char literal has a closing quote
-                        // right after a single char/escape; a lifetime is a tick
-                        // followed by an identifier with no closing quote. Treating a
-                        // lifetime as a string opener would swallow every following
-                        // identifier up to the next tick, dropping them from the filter
-                        // and producing a false negative (the one thing Bloom forbids).
-                        // Lifetimes are Rust-only; in other languages a `'` opens a
-                        // single-quoted string, so the heuristic is gated on
-                        // `has_lifetimes` to avoid swallowing identifiers after a
-                        // `'foo'` string there.
-                        let is_lifetime = self.has_lifetimes
-                            && i + 1 < len
-                            && is_ident_start(bytes[i + 1])
-                            && !(i + 2 < len && bytes[i + 2] == b'\'');
-                        if is_lifetime {
-                            self.pos += 1;
-                            continue;
-                        }
-                        self.state = ScanState::StringSingle;
-                        self.pos += 1;
-                        continue;
-                    }
-                    if b == b'`' {
-                        self.state = ScanState::StringBacktick;
-                        self.pos += 1;
-                        continue;
-                    }
-
-                    // Check for comments
-                    if b == b'#' && self.hash_line_comments {
-                        self.state = ScanState::LineComment;
-                        self.pos += 1;
-                        continue;
-                    }
-                    if b == b'/' && i + 1 < len {
-                        if bytes[i + 1] == b'/' {
-                            self.state = ScanState::LineComment;
-                            self.pos += 2;
-                            continue;
-                        }
-                        if bytes[i + 1] == b'*' {
-                            self.state = ScanState::BlockComment;
-                            self.pos += 2;
-                            continue;
-                        }
-                    }
-
-                    // Check for start of identifier
-                    if is_ident_start(b) {
-                        let start = i;
-                        self.pos += 1;
-                        while self.pos < len && is_ident_continue(bytes[self.pos]) {
-                            self.pos += 1;
-                        }
-                        // Safety: identifiers are pure ASCII, so byte slicing is valid UTF-8
-                        return Some(&self.src[start..self.pos]);
-                    }
-
-                    self.pos += 1;
-                }
-
-                ScanState::StringDouble => {
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2; // skip escaped character
-                    } else if b == b'"' {
-                        self.state = ScanState::Code;
-                        self.pos += 1;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::StringTripleDouble => {
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2;
-                    } else if bytes.get(i..i + 3) == Some(b"\"\"\"".as_slice()) {
-                        self.state = ScanState::Code;
-                        self.pos += 3;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::StringSingle => {
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2; // skip escaped character
-                    } else if b == b'\'' {
-                        self.state = ScanState::Code;
-                        self.pos += 1;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::StringTripleSingle => {
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2;
-                    } else if bytes.get(i..i + 3) == Some(b"'''".as_slice()) {
-                        self.state = ScanState::Code;
-                        self.pos += 3;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::StringBacktick => {
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2;
-                    } else if b == b'`' {
-                        self.state = ScanState::Code;
-                        self.pos += 1;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::LineComment => {
-                    if matches!(b, b'\n' | b'\r') {
-                        self.state = ScanState::Code;
-                    }
-                    self.pos += 1;
-                }
-
-                ScanState::BlockComment => {
-                    if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
-                        self.state = ScanState::Code;
-                        self.pos += 2;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-            }
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(bare) = self.pending.take() {
+            return Some(bare);
         }
 
-        None
+        let start = self.pos + self.content[self.pos..].find(|c| self.rule.starts(c))?;
+        let run = &self.content[start..];
+        let end = run.find(|c| !self.rule.continues(c)).unwrap_or(run.len());
+        self.pos = start + end;
+        let bare = &run[..end];
+
+        // A mark can end a name or start an operator (e.g. `count!=0`).
+        // Keep both forms so neither interpretation loses a candidate.
+        if let Some(mark) = run[end..].chars().next().filter(|&c| self.rule.ends(c)) {
+            self.pos += mark.len_utf8();
+            self.pending = Some(bare);
+            return Some(&self.content[start..self.pos]);
+        }
+        Some(bare)
     }
-}
-
-#[inline]
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-#[inline]
-fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +220,7 @@ mod tests {
     fn extracts_identifiers_across_rust_lifetimes() {
         let src = "fn longest<'a>(x: &'a str, y: &'a str) -> &'a str { x }";
         let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Rust)).collect();
-        for want in ["fn", "longest", "x", "y", "str"] {
+        for want in ["fn", "longest", "a", "x", "y", "str"] {
             assert!(
                 idents.contains(&want),
                 "lifetime tick swallowed identifier {want:?}; got {idents:?}"
@@ -428,62 +229,60 @@ mod tests {
     }
 
     #[test]
-    fn char_literal_is_still_skipped() {
-        let src = "let c = 'a'; let d = '\\n'; fn target() {}";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"target"), "got {idents:?}");
-        assert!(
-            !idents.contains(&"a"),
-            "char-literal body leaked: {idents:?}"
-        );
+    fn extracts_identifiers_in_and_after_literals() {
+        let cases = [
+            (
+                Lang::Rust,
+                r##"let s = r#"a " b"#; target();"##,
+                &["let", "s", "r", "a", "b", "target"][..],
+            ),
+            (
+                Lang::JavaScript,
+                "let x = 'foo'; bar();",
+                &["let", "x", "foo", "bar"],
+            ),
+            (
+                Lang::JavaScript,
+                "const s = `text ${inside()}`; after();",
+                &["const", "s", "text", "$", "inside", "after"],
+            ),
+            (
+                Lang::Go,
+                "s := `a \" b`; after()",
+                &["s", "a", "b", "after"],
+            ),
+            (
+                Lang::Bash,
+                "cat <<'EOF'\ndon't\nEOF\nfzz",
+                &["cat", "EOF", "don", "t", "EOF", "fzz"],
+            ),
+            (
+                Lang::Python,
+                "FIXTURE = \"\"\"\n{\\\"prompt\\\": \\\"count ripgrep's lines\\\"}\n\"\"\"\ndef after_double(): pass\nOTHER = '''owner's value'''\ndef after_single(): pass\n# caller's note\ndef after_hash(): pass\n",
+                &[
+                    "FIXTURE", "prompt", "count", "ripgrep", "s", "lines", "def", "after_double",
+                    "pass", "OTHER", "owner", "s", "value", "def", "after_single", "pass",
+                    "caller", "s", "note", "def", "after_hash", "pass",
+                ],
+            ),
+        ];
+        for (lang, source, expected) in cases {
+            let names: Vec<_> = extract_identifiers(source, Some(lang)).collect();
+            assert_eq!(names, expected, "{lang:?}: {source}");
+        }
     }
 
     #[test]
-    fn non_rust_single_quote_string_does_not_swallow_following_idents() {
-        // In JS/Python/Ruby/PHP a `'...'` is a string, not a Rust lifetime. The
-        // lifetime heuristic must stay off for them: if it fired, the closing
-        // quote of `'foo'` would open a spurious string that swallows every
-        // identifier up to the next quote -- a Bloom false negative.
-        let src = "let x = 'foo'; bar();";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::JavaScript)).collect();
-        assert!(
-            idents.contains(&"bar"),
-            "closing quote opened a swallowing string: {idents:?}"
-        );
-        assert!(idents.contains(&"let"), "got {idents:?}");
-        assert!(idents.contains(&"x"), "got {idents:?}");
-    }
-
-    #[test]
-    fn python_triple_strings_and_hash_comments_preserve_following_identifiers() {
-        let source = "FIXTURE = \"\"\"\n{\\\"prompt\\\": \\\"count ripgrep's lines\\\"}\n\"\"\"\ndef after_double(): pass\nOTHER = '''owner's value'''\ndef after_single(): pass\n# caller's note\ndef after_hash(): pass\n";
-        let identifiers: Vec<&str> = extract_identifiers(source, Some(Lang::Python)).collect();
-        assert_eq!(
-            identifiers,
-            [
-                "FIXTURE",
-                "def",
-                "after_double",
-                "pass",
-                "OTHER",
-                "def",
-                "after_single",
-                "pass",
-                "def",
-                "after_hash",
-                "pass",
-            ]
-        );
-    }
-
-    #[test]
-    fn python_hash_comments_end_at_any_line_ending() {
+    fn python_hash_comments_keep_names_at_any_line_ending() {
         for line_ending in ["\n", "\r\n", "\r"] {
             let source =
                 format!("# hidden_comment{line_ending}def visible_name(): pass{line_ending}");
             let identifiers: Vec<&str> = extract_identifiers(&source, Some(Lang::Python)).collect();
 
-            assert_eq!(identifiers, ["def", "visible_name", "pass"]);
+            assert_eq!(
+                identifiers,
+                ["hidden_comment", "def", "visible_name", "pass"]
+            );
         }
     }
 
@@ -554,25 +353,50 @@ mod tests {
     }
 
     #[test]
-    fn test_identifier_extraction_skips_strings() {
-        let code = r#"let x = "hello world"; let y = 42;"#;
-        let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"let"));
-        assert!(idents.contains(&"x"));
-        assert!(idents.contains(&"y"));
-        // "hello" and "world" are inside a string -- should be skipped
-        assert!(!idents.contains(&"hello"));
-        assert!(!idents.contains(&"world"));
+    fn extracts_identifiers_from_comments() {
+        let code = "fn real() // fn fake()\n/* fn also_fake() */\nfn another()";
+        let idents: Vec<_> = extract_identifiers(code, Some(Lang::Rust)).collect();
+        assert_eq!(
+            idents,
+            [
+                "fn",
+                "real",
+                "fn",
+                "fake",
+                "fn",
+                "also_fake",
+                "fn",
+                "another"
+            ]
+        );
     }
 
     #[test]
-    fn test_identifier_extraction_skips_comments() {
-        let code = "fn real() // fn fake()\n/* fn also_fake() */\nfn another()";
-        let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"real"));
-        assert!(idents.contains(&"another"));
-        assert!(!idents.contains(&"fake"));
-        assert!(!idents.contains(&"also_fake"));
+    fn extracts_identifiers_with_language_name_rules() {
+        for lang in [
+            Lang::JavaScript,
+            Lang::TypeScript,
+            Lang::Tsx,
+            Lang::Java,
+            Lang::Scala,
+        ] {
+            let idents: Vec<_> = extract_identifiers("$start in$side end$", Some(lang)).collect();
+            assert_eq!(idents, ["$start", "in$side", "end$"], "{lang:?}");
+        }
+
+        let idents: Vec<_> = extract_identifiers("with-dash", Some(Lang::Bash)).collect();
+        assert_eq!(idents, ["with-dash"]);
+
+        for lang in [Lang::Ruby, Lang::Elixir] {
+            let idents: Vec<_> = extract_identifiers("valid? save! count!=0", Some(lang)).collect();
+            assert_eq!(
+                idents,
+                ["valid?", "valid", "save!", "save", "count!", "count"]
+            );
+        }
+
+        let idents: Vec<_> = extract_identifiers("größe_2 $plain-name?!", None).collect();
+        assert_eq!(idents, ["größe_2", "plain", "name"]);
     }
 
     #[test]
@@ -632,23 +456,20 @@ mod tests {
     }
 
     #[test]
-    fn test_identifier_extraction_escaped_strings() {
+    fn extracts_identifiers_from_escaped_strings() {
         let code = r#"let s = "escaped \"quote\" inside"; let t = 1;"#;
-        let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"s"));
-        assert!(idents.contains(&"t"));
-        // "quote" and "inside" are inside the string -- should be skipped
-        assert!(!idents.contains(&"quote"));
-        assert!(!idents.contains(&"inside"));
+        let idents: Vec<_> = extract_identifiers(code, Some(Lang::Rust)).collect();
+        assert_eq!(
+            idents,
+            ["let", "s", "escaped", "quote", "inside", "let", "t"]
+        );
     }
 
     #[test]
-    fn test_identifier_extraction_single_quotes() {
-        let code = "let c = 'a'; let d = 'b';";
-        let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"let"));
-        assert!(idents.contains(&"c"));
-        assert!(idents.contains(&"d"));
+    fn extracts_identifiers_from_single_quotes() {
+        let code = "let c = 'a'; let d = '\\n'; fn target() {}";
+        let idents: Vec<_> = extract_identifiers(code, Some(Lang::Rust)).collect();
+        assert_eq!(idents, ["let", "c", "a", "let", "d", "n", "fn", "target"]);
     }
 
     #[test]

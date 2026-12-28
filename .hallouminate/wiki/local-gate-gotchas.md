@@ -112,14 +112,14 @@ Use the [language policy registry](language-policy-registry.md) for behavior-pre
 Upstream language matching regressions belong in `upstream.feature`.
 Compare exact caller paths, lines, and owners on cold and warm requests.
 Compare exact dependency paths and existing reverse call-site edges.
-Keep private lexer-token assertions because Bloom false positives can hide omitted identifiers.
-Check LF, CRLF, and CR comments without admitting comment tokens.[^16]
+Assert the exact names the Bloom scan emits: Bloom false positives can hide an omitted name in a caller test.
+Check that LF, CRLF, and CR preserve names both in comments and after them. Separately check that caller results exclude plain comments and strings.[^16]
 C++ qualified queries retain bare canonical names and select the immediate explicit owner before an enclosing namespace.
 Use exact declaration byte identity to distinguish same-line classes and methods.
 Use canonical-line matching only when byte identity is absent.[^17]
 JavaScript source-extension fallback does not add import-only reverse scanning; that scan remains limited to scoped-import languages.[^18]
 
-[^16]: `tests/bdd/features/upstream.feature:6-55,214-249`; `tests/bdd/main.rs:313-406`; `src/index/bloom.rs:421-452`.
+[^16]: `tests/bdd/features/upstream.feature` (caller scenarios); `tests/bdd/main.rs:313-406`; `src/index/bloom.rs` (identifier extraction tests).
 [^17]: `src/search/grok.rs:274-385`; `tests/bdd/features/upstream.feature:97-212`; `src/types.rs:124-125`.
 [^18]: `src/lang/javascript.rs:79-110`; `src/search/deps.rs:300-307,530-631`.
 

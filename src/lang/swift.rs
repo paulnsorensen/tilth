@@ -18,7 +18,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_query: Some(CALLEE_QUERY),
     sibling_query: Some(SIBLING_QUERY),
     manifests: &[],
-    has_lifetimes: false,
     strip_family: None,
     extract_receiver: None,
     definitions: DEFAULT_DEFS,
