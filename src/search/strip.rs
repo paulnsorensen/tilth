@@ -10,23 +10,10 @@ use crate::lang::detect_file_type;
 use crate::lang::spec::{spec, StripFamily};
 use crate::types::FileType;
 
-/// Detect the stripping comment-syntax family for a file.
-///
-/// Routes through `detect_file_type` → `spec(lang).strip_family` for every
-/// extension the detector recognises. The `.mjs` / `.cjs` extensions are
-/// JavaScript that `detect_file_type` does not classify (it treats them as
-/// non-code), so they are mapped to the JS/TS family here to preserve the
-/// historical strip behavior for those files.
+/// Use the detected language's comment syntax. Keep extensionless files whole.
 fn detect_lang(path: &Path) -> Option<StripFamily> {
-    if path.extension().is_some() {
-        if let FileType::Code(lang) = detect_file_type(path) {
-            if let Some(family) = spec(lang).strip_family {
-                return Some(family);
-            }
-        }
-    }
-    match path.extension()?.to_str()? {
-        "mjs" | "cjs" => Some(StripFamily::JsTs),
+    match detect_file_type(path) {
+        FileType::Code(lang) if path.extension().is_some() => spec(lang).strip_family,
         _ => None,
     }
 }
@@ -313,23 +300,14 @@ mod tests {
     }
 
     #[test]
-    fn mjs_cjs_strip_as_js() {
-        // `.mjs` / `.cjs` are JavaScript that `detect_file_type` classifies as
-        // `Other`; the fallback shim in `detect_lang` maps them to the JsTs
-        // family so they still strip `console.log` like `.js`/`.ts`.
+    fn js_ts_module_extensions_strip_debug_logs() {
         let content = "function f() {\n  console.log('hi');\n  console.error('bad');\n}\n";
-        for ext in ["mjs", "cjs"] {
-            let skip = strip_noise(content, &path(ext), Some((1, 4)));
-            assert!(skip.contains(&2), "{ext}: console.log should strip");
-            assert!(!skip.contains(&3), "{ext}: console.error should be kept");
+        for ext in ["mjs", "cjs", "mts", "cts"] {
+            assert_eq!(
+                strip_noise(content, &path(ext), Some((1, 4))),
+                HashSet::from([2]),
+                "{ext}: strip console.log but keep console.error"
+            );
         }
-    }
-
-    #[test]
-    fn mjs_cjs_detect_lang_routes_to_jsts() {
-        // Pin the fallback directly: these extensions resolve to the JsTs family
-        // even though `detect_file_type` does not classify them as code.
-        assert!(matches!(detect_lang(&path("mjs")), Some(StripFamily::JsTs)));
-        assert!(matches!(detect_lang(&path("cjs")), Some(StripFamily::JsTs)));
     }
 }

@@ -5,7 +5,7 @@ use crate::lang::spec::{LangSpec, StripFamily, DEFAULT_DEFS};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TypeScript",
-    extensions: &["ts"],
+    extensions: &["ts", "mts", "cts"],
     filenames: &[],
     grammar: Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
     callee_query: Some(CALLEE_QUERY),

@@ -2484,6 +2484,7 @@ mod tests {
             ),
             (&["js", "jsx", "mjs", "cjs"][..], 7),
             (&["TS", "RS", "pyi", "kts", "hpp", "txt", ""][..], 3),
+            (&["mts", "cts"][..], 3),
         ] {
             for extension in extensions {
                 let path = PathBuf::from(format!("file.{extension}"));
@@ -2500,7 +2501,7 @@ mod tests {
                 "extension {extension}"
             );
         }
-        for extension in ["mjs", "cjs", "pyi", "kts", "hpp", "TS", "txt"] {
+        for extension in ["mjs", "cjs", "mts", "cts", "pyi", "kts", "hpp", "TS", "txt"] {
             assert!(
                 !is_basename_source(Path::new(&format!("file.{extension}"))),
                 "extension {extension}"

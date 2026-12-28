@@ -17,7 +17,7 @@ pub(crate) const DEFINITION_WRAPPERS: &[&str] = &["export_statement"];
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
-    extensions: &["js", "jsx"],
+    extensions: &["js", "jsx", "mjs", "cjs"],
     filenames: &[],
     grammar: Some(tree_sitter_javascript::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),

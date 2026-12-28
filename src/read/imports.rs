@@ -182,6 +182,22 @@ mod tests {
     }
 
     #[test]
+    fn module_import_requires_explicit_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("dir")).unwrap();
+        for ext in ["mjs", "cjs", "mts", "cts"] {
+            let path = root.join(format!("module.{ext}"));
+            fs::write(&path, "").unwrap();
+            fs::write(root.join(format!("dir/index.{ext}")), "").unwrap();
+
+            assert_eq!(resolve_js(root, &format!("./module.{ext}")), Some(path));
+            assert_eq!(resolve_js(root, "./module"), None, "{ext}");
+            assert_eq!(resolve_js(root, "./dir"), None, "{ext}");
+        }
+    }
+
+    #[test]
     fn bash_is_import_line_tab_separated() {
         // Tab between `source` and path is valid bash and must be detected.
         assert!(

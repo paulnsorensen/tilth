@@ -233,6 +233,11 @@ fn read(world: &mut TilthWorld, selector: String) {
     read_with(world, selector, "auto");
 }
 
+#[when(expr = "I read an outline of {string}")]
+fn read_outline(world: &mut TilthWorld, path: String) {
+    world.call("tilth_read", json!({"paths": [path], "mode": "signature"}));
+}
+
 fn read_with(world: &mut TilthWorld, selector: String, mode: &str) {
     world.call("tilth_read", json!({"paths": [selector], "mode": mode}));
     let path = selector
