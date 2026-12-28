@@ -28,6 +28,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::kotlin::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::Kotlin),
+        outline_body_kinds: &[
+            "function_body",
+            "class_body",
+            "enum_class_body",
+            "getter",
+            "setter",
+        ],
         import_line,
         outline_label,
         search_priority: 9,

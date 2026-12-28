@@ -33,6 +33,10 @@ Shared AST node-kind algorithms can remain shared.
 StripFamily dispatch already selects behavior through LangSpec.
 Do not add an abstraction for each grammar token.
 
+Code outlines and signature reads take declaration headers from the same AST walk.
+Use the grammar's `body` field first and register unfielded body node kinds on the language policy.
+Header formatting does not change canonical anchors or grant write authority.
+
 ## Filename ranking is not language detection
 
 LangSpec preserves source filename ranking separately from language detection.

@@ -29,6 +29,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::csharp::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::CSharp),
+        outline_body_kinds: &["accessor_list", "arrow_expression_clause"],
         search_priority: 9,
         search_extensions: &["cs"],
         basename_extensions: &["cs"],

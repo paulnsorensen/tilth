@@ -27,6 +27,12 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::swift::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::Swift),
+        outline_body_kinds: &[
+            "computed_property",
+            "willset_didset_block",
+            "protocol_property_requirements",
+            "statements",
+        ],
         search_priority: 9,
         search_extensions: &["swift"],
         basename_extensions: &["swift"],

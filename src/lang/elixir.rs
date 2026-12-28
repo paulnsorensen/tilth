@@ -59,6 +59,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     attach_leading_adornment: crate::lang::elixir::attach_leading_adornment,
     policy: crate::lang::spec::LanguagePolicy {
         structural: Some(ast_grep_language::SupportLang::Elixir),
+        outline_body_kinds: &["do_block"],
         import_line,
         import_source: Some(crate::lang::outline::elixir_import_source),
         special_outline: crate::lang::outline::elixir_special_outline,

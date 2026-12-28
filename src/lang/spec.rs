@@ -123,7 +123,7 @@ pub(crate) type ReceiverExtractor =
     for<'a> fn(&str, tree_sitter::Node<'a>, &tree_sitter::Language) -> Option<String>;
 pub(crate) type ImportResolver = fn(&Path, &str) -> Option<PathBuf>;
 pub(crate) type SpecialOutline =
-    fn(tree_sitter::Node, &[&str], Lang, usize) -> Option<OutlineEntry>;
+    fn(tree_sitter::Node, &[&str], Lang, usize, bool) -> Option<OutlineEntry>;
 #[derive(Clone, Copy)]
 pub(crate) struct SamePackagePolicy {
     pub extension: &'static str,
@@ -153,6 +153,8 @@ pub(crate) struct LanguagePolicy {
     pub basename_extensions: &'static [&'static str],
     /// Container node kinds whose children the outline walk treats as siblings.
     pub outline_flatten: &'static [&'static str],
+    /// Direct body node kinds for grammars without a `body` field.
+    pub outline_body_kinds: &'static [&'static str],
     /// Text that precedes a structural pattern so it parses with the document
     /// grammar (PHP code starts after `<?php`). The pattern is the first node
     /// after the preamble; empty when the pattern parses unchanged.
@@ -172,6 +174,7 @@ pub(crate) fn no_special_outline(
     _lines: &[&str],
     _lang: Lang,
     _depth: usize,
+    _all_signatures: bool,
 ) -> Option<OutlineEntry> {
     None
 }
@@ -199,6 +202,7 @@ pub(crate) const DEFAULT_POLICY: LanguagePolicy = LanguagePolicy {
     search_extensions: &[],
     basename_extensions: &[],
     outline_flatten: &[],
+    outline_body_kinds: &[],
     pattern_preamble: "",
 };
 
